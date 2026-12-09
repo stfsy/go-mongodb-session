@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	jwtcookie "github.com/stfsy/go-jwt-cookie"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -199,17 +201,31 @@ const testKidSalt = "test_kid_salt_16b"
 
 func testConfig() Config {
 	return Config{
-		Secret:               testSecret,
-		KidSalt:              testKidSalt,
-		CookieName:           RecommendedCookieName,
-		Path:                 "/",
-		AllowInsecureCookies: true,
-		SameSite:             http.SameSiteLaxMode,
-		TTL:                  12 * time.Hour,
-		IdleTimeout:          time.Hour,
-		Issuer:               "test-issuer",
-		Audience:             "test-audience",
+		TTL:         12 * time.Hour,
+		IdleTimeout: time.Hour,
 	}
+}
+
+func testCookieManager(t *testing.T, opts ...jwtcookie.Option) *jwtcookie.CookieManager {
+	t.Helper()
+
+	defaultOptions := []jwtcookie.Option{
+		jwtcookie.WithCookieName(RecommendedCookieName),
+		jwtcookie.WithPath("/"),
+		jwtcookie.WithSecure(false),
+		jwtcookie.WithHTTPOnly(true),
+		jwtcookie.WithSameSite(http.SameSiteLaxMode),
+		jwtcookie.WithIssuer("test-issuer"),
+		jwtcookie.WithAudience("test-audience"),
+		jwtcookie.WithSigningMethodHS256(),
+		jwtcookie.WithSigningKeyHMAC([]byte(testSecret), []byte(testKidSalt)),
+		jwtcookie.WithValidationKeysHMAC([][]byte{[]byte(testSecret)}),
+	}
+	defaultOptions = append(defaultOptions, opts...)
+
+	manager, err := jwtcookie.NewCookieManager(defaultOptions...)
+	require.NoError(t, err)
+	return manager
 }
 
 func requireSessionMiddleware(t *testing.T, svc *Service, cfg ...MiddlewareConfig) func(http.Handler) http.Handler {
@@ -223,31 +239,25 @@ func TestNewService_Validation(t *testing.T) {
 	store := newMemoryStore()
 
 	t.Run("nil store returns error", func(t *testing.T) {
-		svc, err := NewService(nil, testConfig())
+		svc, err := NewService(nil, testCookieManager(t), testConfig())
 		assert.Error(t, err)
 		assert.Nil(t, svc)
 	})
 
-	t.Run("short secret returns error", func(t *testing.T) {
-		cfg := testConfig()
-		cfg.Secret = "too-short"
-		svc, err := NewService(store, cfg)
+	t.Run("nil cookie manager returns error", func(t *testing.T) {
+		svc, err := NewService(store, nil, testConfig())
 		assert.Error(t, err)
 		assert.Nil(t, svc)
 	})
 
 	t.Run("valid configuration initializes correctly", func(t *testing.T) {
 		cfg := testConfig()
-		cfg.CookieName = "custom_cookie"
 		cfg.TTL = 5 * 24 * time.Hour
-		cfg.Issuer = "test-service"
-		cfg.Audience = "test-client"
 
-		svc, err := NewService(store, cfg)
+		svc, err := NewService(store, testCookieManager(t), cfg)
 		require.NoError(t, err)
 		assert.NotNil(t, svc)
 		assert.Equal(t, 5*24*time.Hour, svc.defaultTTL)
-		assert.NotNil(t, svc.CookieManager())
 	})
 
 	tests := []struct {
@@ -255,23 +265,15 @@ func TestNewService_Validation(t *testing.T) {
 		mutate func(*Config)
 		match  string
 	}{
-		{"missing kid salt", func(cfg *Config) { cfg.KidSalt = "" }, "kid salt"},
-		{"weak previous secret", func(cfg *Config) { cfg.PreviousSecrets = []string{"weak"} }, "previous secret 0"},
-		{"missing cookie name", func(cfg *Config) { cfg.CookieName = "" }, "cookie name is required"},
-		{"missing cookie path", func(cfg *Config) { cfg.Path = "" }, "cookie path is required"},
-		{"missing secure cookie mode", func(cfg *Config) { cfg.AllowInsecureCookies = false }, "secure cookies are required"},
-		{"missing same site", func(cfg *Config) { cfg.SameSite = 0 }, "same site mode"},
 		{"missing TTL", func(cfg *Config) { cfg.TTL = 0 }, "session TTL"},
 		{"missing idle timeout", func(cfg *Config) { cfg.IdleTimeout = 0 }, "idle timeout"},
-		{"missing issuer", func(cfg *Config) { cfg.Issuer = "" }, "issuer is required"},
-		{"missing audience", func(cfg *Config) { cfg.Audience = "" }, "audience is required"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig()
 			tc.mutate(&cfg)
-			svc, err := NewService(store, cfg)
+			svc, err := NewService(store, testCookieManager(t), cfg)
 			assert.ErrorContains(t, err, tc.match)
 			assert.Nil(t, svc)
 		})
@@ -280,7 +282,7 @@ func TestNewService_Validation(t *testing.T) {
 
 func TestCreateSessionAndSetCookie_And_ZeroPII(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -327,6 +329,7 @@ func TestCreateSessionAndSetCookie_And_ZeroPII(t *testing.T) {
 		require.NotNil(t, sessionCookie)
 		assert.NotEmpty(t, sessionCookie.Value)
 		assert.True(t, sessionCookie.HttpOnly)
+		assert.Equal(t, int(testConfig().TTL.Seconds()), sessionCookie.MaxAge)
 
 		// Decode JWT cookie payload to ensure zero PII
 		parts := strings.Split(sessionCookie.Value, ".")
@@ -352,6 +355,11 @@ func TestCreateSessionAndSetCookie_And_ZeroPII(t *testing.T) {
 		assert.NotContains(t, rawClaims, "role")
 		assert.NotContains(t, rawClaims, "role_primary")
 		assert.NotContains(t, rawClaims, "metadata")
+		exp, ok := rawClaims["exp"].(float64)
+		require.True(t, ok)
+		iat, ok := rawClaims["iat"].(float64)
+		require.True(t, ok)
+		assert.Equal(t, float64(sessionCookie.MaxAge), exp-iat)
 	})
 
 	t.Run("successful creation passing role IDs as string slice in RoleIDs", func(t *testing.T) {
@@ -372,7 +380,7 @@ func TestCreateSessionAndSetCookie_And_ZeroPII(t *testing.T) {
 
 func TestValidateCookie_LifecycleAndRevocation(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -415,7 +423,7 @@ func TestValidateCookie_LifecycleAndRevocation(t *testing.T) {
 
 func TestRevokeAllUserSessions(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	w1 := httptest.NewRecorder()
@@ -462,7 +470,7 @@ func TestRevokeAllUserSessions(t *testing.T) {
 
 func TestRevokeAllWorkspaceSessions(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	w1 := httptest.NewRecorder()
@@ -494,7 +502,7 @@ func TestRevokeAllWorkspaceSessions(t *testing.T) {
 
 func TestSwitchWorkspace(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	wInit := httptest.NewRecorder()
@@ -564,13 +572,12 @@ func TestSwitchWorkspace(t *testing.T) {
 
 func TestClearCookie(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/logout", nil)
-
-	svc.ClearCookie(w, req)
+	err = svc.ClearCookie(w)
+	require.NoError(t, err)
 
 	cookies := w.Result().Cookies()
 	require.NotEmpty(t, cookies)
@@ -580,7 +587,7 @@ func TestClearCookie(t *testing.T) {
 
 func TestTouchAndListSessions(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -604,7 +611,7 @@ func TestTouchAndListSessions(t *testing.T) {
 
 func TestMiddleware_RequireSession(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	wValid := httptest.NewRecorder()
@@ -785,7 +792,7 @@ func TestContextHelpers(t *testing.T) {
 }
 
 func TestMiddleware_RejectsUnsafeExcludedPaths(t *testing.T) {
-	svc, err := NewService(newMemoryStore(), testConfig())
+	svc, err := NewService(newMemoryStore(), testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	paths := []string{
@@ -809,20 +816,19 @@ func TestMiddleware_RejectsUnsafeExcludedPaths(t *testing.T) {
 
 func TestClearCookie_RFCAttributes(t *testing.T) {
 	store := newMemoryStore()
-	cfg := testConfig()
-	cfg.CookieName = "custom_auth_cookie"
-	cfg.Domain = "example.com"
-	cfg.Path = "/app"
-	cfg.Secure = true
-	cfg.AllowInsecureCookies = false
-	cfg.SameSite = http.SameSiteStrictMode
-	svc, err := NewService(store, cfg)
+	manager := testCookieManager(t,
+		jwtcookie.WithCookieName("custom_auth_cookie"),
+		jwtcookie.WithDomain("example.com"),
+		jwtcookie.WithPath("/app"),
+		jwtcookie.WithSecure(true),
+		jwtcookie.WithSameSite(http.SameSiteStrictMode),
+	)
+	svc, err := NewService(store, manager, testConfig())
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/logout", nil)
-
-	svc.ClearCookie(w, req)
+	err = svc.ClearCookie(w)
+	require.NoError(t, err)
 
 	cookies := w.Result().Cookies()
 	require.Len(t, cookies, 1)
@@ -839,7 +845,7 @@ func TestClearCookie_RFCAttributes(t *testing.T) {
 
 func TestSwitchWorkspace_Security_IDOR_And_Metadata(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	wVictim := httptest.NewRecorder()
@@ -888,7 +894,7 @@ func TestValidateCookie_IdleTimeout(t *testing.T) {
 	store := newMemoryStore()
 	cfg := testConfig()
 	cfg.IdleTimeout = 15 * time.Minute
-	svc, err := NewService(store, cfg)
+	svc, err := NewService(store, testCookieManager(t), cfg)
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -922,9 +928,11 @@ func TestKeyRotation_PreviousSecrets(t *testing.T) {
 	newSecret := "new_master_secret_key_at_least_32b_length"
 
 	store := newMemoryStore()
-	oldConfig := testConfig()
-	oldConfig.Secret = oldSecret
-	oldSvc, err := NewService(store, oldConfig)
+	oldManager := testCookieManager(t,
+		jwtcookie.WithSigningKeyHMAC([]byte(oldSecret), []byte(testKidSalt)),
+		jwtcookie.WithValidationKeysHMAC([][]byte{[]byte(oldSecret)}),
+	)
+	oldSvc, err := NewService(store, oldManager, testConfig())
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -935,11 +943,11 @@ func TestKeyRotation_PreviousSecrets(t *testing.T) {
 	require.NoError(t, err)
 	oldCookie := w.Result().Cookies()[0]
 
-	// New service running with rotated active secret and old secret in PreviousSecrets
-	newConfig := testConfig()
-	newConfig.Secret = newSecret
-	newConfig.PreviousSecrets = []string{oldSecret}
-	newSvc, err := NewService(store, newConfig)
+	newManager := testCookieManager(t,
+		jwtcookie.WithSigningKeyHMAC([]byte(newSecret), []byte(testKidSalt)),
+		jwtcookie.WithValidationKeysHMAC([][]byte{[]byte(newSecret), []byte(oldSecret)}),
+	)
+	newSvc, err := NewService(store, newManager, testConfig())
 	require.NoError(t, err)
 
 	// Cookie issued by old service validates smoothly under new service
@@ -952,7 +960,7 @@ func TestKeyRotation_PreviousSecrets(t *testing.T) {
 
 func TestRevokeSession_CAS_ReplayPrevention(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -975,7 +983,7 @@ func TestMiddleware_SlidingIdleTimeout(t *testing.T) {
 	store := newMemoryStore()
 	cfg := testConfig()
 	cfg.IdleTimeout = 10 * time.Minute
-	svc, err := NewService(store, cfg)
+	svc, err := NewService(store, testCookieManager(t), cfg)
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -1012,7 +1020,7 @@ func TestMiddleware_SlidingIdleTimeout(t *testing.T) {
 
 func TestRevokeUserSession_Scoped(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	w1 := httptest.NewRecorder()
@@ -1046,7 +1054,7 @@ func TestRevokeUserSession_Scoped(t *testing.T) {
 
 func TestListUserSessions_FiltersExpired(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
@@ -1087,21 +1095,21 @@ func TestNewService_RejectsInvalidTTLGranularity(t *testing.T) {
 	cfgSubSec := testConfig()
 	cfgSubSec.TTL = 500 * time.Millisecond
 	cfgSubSec.IdleTimeout = 200 * time.Millisecond
-	svc, err := NewService(store, cfgSubSec)
+	svc, err := NewService(store, testCookieManager(t), cfgSubSec)
 	assert.ErrorContains(t, err, "at least 1s")
 	assert.Nil(t, svc)
 
 	cfgFrac := testConfig()
 	cfgFrac.TTL = 1500 * time.Millisecond
 	cfgFrac.IdleTimeout = time.Second
-	svc, err = NewService(store, cfgFrac)
+	svc, err = NewService(store, testCookieManager(t), cfgFrac)
 	assert.ErrorContains(t, err, "whole number of seconds")
 	assert.Nil(t, svc)
 }
 
 func TestMiddleware_OptionsAlwaysRequiresSession(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	rec := httptest.NewRecorder()
@@ -1122,7 +1130,7 @@ func TestMiddleware_OptionsAlwaysRequiresSession(t *testing.T) {
 
 func TestMiddleware_EvictDeadCookieOnTerminalFailure(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	wInit := httptest.NewRecorder()
@@ -1167,56 +1175,14 @@ func TestNewService_RejectsOversizedTTL(t *testing.T) {
 	store := newMemoryStore()
 	cfg := testConfig()
 	cfg.TTL = MaxAllowedTTL + time.Second
-	svc, err := NewService(store, cfg)
+	svc, err := NewService(store, testCookieManager(t), cfg)
 	assert.ErrorContains(t, err, "must not exceed")
 	assert.Nil(t, svc)
 }
 
-func TestNewService_HostPrefixValidation(t *testing.T) {
-	store := newMemoryStore()
-
-	// 1. __Host- with Domain set fails
-	cfg := testConfig()
-	cfg.CookieName = "__Host-session"
-	cfg.Secure = true
-	cfg.AllowInsecureCookies = false
-	cfg.Domain = "example.com"
-	_, err := NewService(store, cfg)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "forbids Domain")
-
-	// 2. __Host- without Secure fails
-	cfg = testConfig()
-	cfg.CookieName = "__Host-session"
-	cfg.Secure = false
-	cfg.AllowInsecureCookies = true
-	_, err = NewService(store, cfg)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "requires Secure to be true")
-
-	// 3. __Host- with non-root path fails
-	cfg = testConfig()
-	cfg.CookieName = "__Host-session"
-	cfg.Secure = true
-	cfg.AllowInsecureCookies = false
-	cfg.Path = "/api"
-	_, err = NewService(store, cfg)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "requires Path to be '/'")
-
-	// 4. Valid __Host- configuration succeeds
-	cfg = testConfig()
-	cfg.CookieName = "__Host-session"
-	cfg.Secure = true
-	cfg.AllowInsecureCookies = false
-	validSvc, err := NewService(store, cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "__Host-session", validSvc.cookieName)
-}
-
 func TestMiddleware_ExcludedPathsRejectsTraversal(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1256,7 +1222,7 @@ func TestSwitchWorkspace_PreservesLifetimeAndEnforcesIdleAndLastActivity(t *test
 	cfg := testConfig()
 	cfg.TTL = 10 * time.Minute
 	cfg.IdleTimeout = 3 * time.Minute
-	svc, err := NewService(store, cfg)
+	svc, err := NewService(store, testCookieManager(t), cfg)
 	require.NoError(t, err)
 
 	wInit := httptest.NewRecorder()
@@ -1340,7 +1306,7 @@ func TestSwitchWorkspace_PreservesLifetimeAndEnforcesIdleAndLastActivity(t *test
 
 func TestValidateCookie_RejectsEmptyLastActivityAt(t *testing.T) {
 	store := newMemoryStore()
-	svc, err := NewService(store, testConfig())
+	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -1392,43 +1358,6 @@ func TestUpdateSession_CASPreventsResurrection(t *testing.T) {
 	assert.Equal(t, StatusRevoked, persisted.Status)
 }
 
-func TestNewService_CookieSecureAndPrefixValidation(t *testing.T) {
-	store := newMemoryStore()
-
-	t.Run("AllowInsecureCookies emits Secure=false on issued cookie matching ClearCookie", func(t *testing.T) {
-		cfg := testConfig()
-		cfg.Secure = false
-		cfg.AllowInsecureCookies = true
-		svc, err := NewService(store, cfg)
-		require.NoError(t, err)
-
-		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/auth", nil)
-		_, err = svc.CreateSessionAndSetCookie(w, req, CreateSessionInput{UserID: "usr_insecure_dev"})
-		require.NoError(t, err)
-
-		issued := w.Result().Cookies()[0]
-		assert.False(t, issued.Secure)
-
-		wClear := httptest.NewRecorder()
-		svc.ClearCookie(wClear, req)
-		cleared := wClear.Result().Cookies()[0]
-		assert.Equal(t, issued.Secure, cleared.Secure)
-	})
-
-	for _, prefix := range []string{"__Secure-session", "__Http-session"} {
-		t.Run("forbids "+prefix+" when Secure is false", func(t *testing.T) {
-			cfg := testConfig()
-			cfg.CookieName = prefix
-			cfg.Secure = false
-			cfg.AllowInsecureCookies = true
-			svc, err := NewService(store, cfg)
-			assert.ErrorContains(t, err, "require Secure to be true")
-			assert.Nil(t, svc)
-		})
-	}
-}
-
 func TestAsymmetricSessions(t *testing.T) {
 	store := newMemoryStore()
 
@@ -1438,20 +1367,16 @@ func TestAsymmetricSessions(t *testing.T) {
 		priv2, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err)
 
-		oldSvc, err := NewService(store, Config{
-			Algorithm:            AlgorithmES256,
-			ECDSAPrivateKey:      priv1,
-			CookieName:           RecommendedCookieName,
-			Path:                 "/",
-			AllowInsecureCookies: true,
-			SameSite:             http.SameSiteLaxMode,
-			TTL:                  time.Hour,
-			IdleTimeout:          15 * time.Minute,
-			Issuer:               "auth-svc",
-			Audience:             "app-api",
+		oldManager := testCookieManager(t,
+			jwtcookie.WithSigningMethodES256(),
+			jwtcookie.WithSigningKeyECDSA(priv1),
+			jwtcookie.WithValidationKeysECDSA([]*ecdsa.PublicKey{&priv1.PublicKey}),
+		)
+		oldSvc, err := NewService(store, oldManager, Config{
+			TTL:         time.Hour,
+			IdleTimeout: 15 * time.Minute,
 		})
 		require.NoError(t, err)
-		require.NotNil(t, oldSvc.CookieManager())
 
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/auth", nil)
@@ -1462,22 +1387,16 @@ func TestAsymmetricSessions(t *testing.T) {
 		require.NoError(t, err)
 		cookie := w.Result().Cookies()[0]
 
-		// Rotated service signs with priv2 and validates cookies signed by priv1 via ECDSAPublicKeys
-		rotatedSvc, err := NewService(store, Config{
-			Algorithm:            AlgorithmES256,
-			ECDSAPrivateKey:      priv2,
-			ECDSAPublicKeys:      []*ecdsa.PublicKey{&priv1.PublicKey},
-			CookieName:           RecommendedCookieName,
-			Path:                 "/",
-			AllowInsecureCookies: true,
-			SameSite:             http.SameSiteLaxMode,
-			TTL:                  time.Hour,
-			IdleTimeout:          15 * time.Minute,
-			Issuer:               "auth-svc",
-			Audience:             "app-api",
+		rotatedManager := testCookieManager(t,
+			jwtcookie.WithSigningMethodES256(),
+			jwtcookie.WithSigningKeyECDSA(priv2),
+			jwtcookie.WithValidationKeysECDSA([]*ecdsa.PublicKey{&priv2.PublicKey, &priv1.PublicKey}),
+		)
+		rotatedSvc, err := NewService(store, rotatedManager, Config{
+			TTL:         time.Hour,
+			IdleTimeout: 15 * time.Minute,
 		})
 		require.NoError(t, err)
-		require.NotNil(t, rotatedSvc.CookieManager())
 
 		rVerify := httptest.NewRequest(http.MethodGet, "/api", nil)
 		rVerify.AddCookie(cookie)
@@ -1488,8 +1407,8 @@ func TestAsymmetricSessions(t *testing.T) {
 		// Reject tampered alg=none token on ES256 service
 		noneTok := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.MapClaims{
 			SessionIDClaimKey: sess.ID,
-			"iss":             "auth-svc",
-			"aud":             "app-api",
+			"iss":             "test-issuer",
+			"aud":             "test-audience",
 			"exp":             time.Now().Add(time.Hour).Unix(),
 		})
 		noneStr, err := noneTok.SignedString(jwt.UnsafeAllowNoneSignatureType)
@@ -1499,20 +1418,6 @@ func TestAsymmetricSessions(t *testing.T) {
 		_, err = rotatedSvc.ValidateCookie(rBad)
 		assert.ErrorIs(t, err, ErrInvalidToken)
 
-		// Missing private key is rejected because CookieManager is required
-		_, err = NewService(store, Config{
-			Algorithm:            AlgorithmES256,
-			ECDSAPublicKeys:      []*ecdsa.PublicKey{&priv1.PublicKey},
-			CookieName:           RecommendedCookieName,
-			Path:                 "/",
-			AllowInsecureCookies: true,
-			SameSite:             http.SameSiteLaxMode,
-			TTL:                  time.Hour,
-			IdleTimeout:          15 * time.Minute,
-			Issuer:               "auth-svc",
-			Audience:             "app-api",
-		})
-		assert.ErrorContains(t, err, "requires an ECDSA private key")
 	})
 
 	t.Run("RSA RS256 signing and rotated public key validation", func(t *testing.T) {
@@ -1521,17 +1426,14 @@ func TestAsymmetricSessions(t *testing.T) {
 		rsaPriv2, err := rsa.GenerateKey(rand.Reader, 2048)
 		require.NoError(t, err)
 
-		oldSvc, err := NewService(store, Config{
-			Algorithm:            AlgorithmRS256,
-			RSAPrivateKey:        rsaPriv1,
-			CookieName:           RecommendedCookieName,
-			Path:                 "/",
-			AllowInsecureCookies: true,
-			SameSite:             http.SameSiteLaxMode,
-			TTL:                  time.Hour,
-			IdleTimeout:          15 * time.Minute,
-			Issuer:               "auth-svc",
-			Audience:             "app-api",
+		oldManager := testCookieManager(t,
+			jwtcookie.WithSigningMethodRS256(),
+			jwtcookie.WithSigningKeyRSA(rsaPriv1),
+			jwtcookie.WithValidationKeysRSA([]*rsa.PublicKey{&rsaPriv1.PublicKey}),
+		)
+		oldSvc, err := NewService(store, oldManager, Config{
+			TTL:         time.Hour,
+			IdleTimeout: 15 * time.Minute,
 		})
 		require.NoError(t, err)
 
@@ -1540,18 +1442,14 @@ func TestAsymmetricSessions(t *testing.T) {
 		sess, err := oldSvc.CreateSessionAndSetCookie(w, req, CreateSessionInput{UserID: "usr_rsa"})
 		require.NoError(t, err)
 
-		rotatedSvc, err := NewService(store, Config{
-			Algorithm:            AlgorithmRS256,
-			RSAPrivateKey:        rsaPriv2,
-			RSAPublicKeys:        []*rsa.PublicKey{&rsaPriv1.PublicKey},
-			CookieName:           RecommendedCookieName,
-			Path:                 "/",
-			AllowInsecureCookies: true,
-			SameSite:             http.SameSiteLaxMode,
-			TTL:                  time.Hour,
-			IdleTimeout:          15 * time.Minute,
-			Issuer:               "auth-svc",
-			Audience:             "app-api",
+		rotatedManager := testCookieManager(t,
+			jwtcookie.WithSigningMethodRS256(),
+			jwtcookie.WithSigningKeyRSA(rsaPriv2),
+			jwtcookie.WithValidationKeysRSA([]*rsa.PublicKey{&rsaPriv2.PublicKey, &rsaPriv1.PublicKey}),
+		)
+		rotatedSvc, err := NewService(store, rotatedManager, Config{
+			TTL:         time.Hour,
+			IdleTimeout: 15 * time.Minute,
 		})
 		require.NoError(t, err)
 
@@ -1561,86 +1459,6 @@ func TestAsymmetricSessions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, sess.ID, verified.ID)
 
-		// Missing private key is rejected because CookieManager is required
-		_, err = NewService(store, Config{
-			Algorithm:            AlgorithmRS256,
-			RSAPublicKeys:        []*rsa.PublicKey{&rsaPriv1.PublicKey},
-			CookieName:           RecommendedCookieName,
-			Path:                 "/",
-			AllowInsecureCookies: true,
-			SameSite:             http.SameSiteLaxMode,
-			TTL:                  time.Hour,
-			IdleTimeout:          15 * time.Minute,
-			Issuer:               "auth-svc",
-			Audience:             "app-api",
-		})
-		assert.ErrorContains(t, err, "requires an RSA private key")
-	})
-
-	t.Run("key validation rejects weak, mismatched, and duplicate keys", func(t *testing.T) {
-		// Low-entropy 32-byte HMAC secret
-		cfg := testConfig()
-		cfg.Secret = strings.Repeat("a", 32)
-		_, err := NewService(store, cfg)
-		assert.ErrorContains(t, err, "insufficient entropy")
-
-		// Duplicate previous secret
-		cfg = testConfig()
-		cfg.PreviousSecrets = []string{testSecret}
-		_, err = NewService(store, cfg)
-		assert.ErrorContains(t, err, "must not duplicate")
-
-		// KidSalt equal to Secret
-		cfg = testConfig()
-		cfg.KidSalt = testSecret
-		_, err = NewService(store, cfg)
-		assert.ErrorContains(t, err, "must not equal")
-
-		// HS512 requires >= 64 bytes
-		cfg = testConfig()
-		cfg.Algorithm = AlgorithmHS512
-		_, err = NewService(store, cfg)
-		assert.ErrorContains(t, err, "at least 64 bytes")
-
-		// ECDSA curve mismatch
-		p384Priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-		require.NoError(t, err)
-		_, err = NewService(store, Config{
-			Algorithm:            AlgorithmES256,
-			ECDSAPrivateKey:      p384Priv,
-			CookieName:           RecommendedCookieName,
-			Path:                 "/",
-			AllowInsecureCookies: true,
-			SameSite:             http.SameSiteLaxMode,
-			TTL:                  time.Hour,
-			IdleTimeout:          15 * time.Minute,
-			Issuer:               "iss",
-			Audience:             "aud",
-		})
-		assert.ErrorContains(t, err, "P-256")
-
-		// Weak RSA key (< 2048 bits)
-		weakRSA, err := rsa.GenerateKey(rand.Reader, 1024)
-		require.NoError(t, err)
-		_, err = NewService(store, Config{
-			Algorithm:            AlgorithmRS256,
-			RSAPrivateKey:        weakRSA,
-			CookieName:           RecommendedCookieName,
-			Path:                 "/",
-			AllowInsecureCookies: true,
-			SameSite:             http.SameSiteLaxMode,
-			TTL:                  time.Hour,
-			IdleTimeout:          15 * time.Minute,
-			Issuer:               "iss",
-			Audience:             "aud",
-		})
-		assert.ErrorContains(t, err, "2048 bits")
-
-		// Mixed key families
-		cfg = testConfig()
-		cfg.Algorithm = AlgorithmES256
-		_, err = NewService(store, cfg)
-		assert.ErrorContains(t, err, "requires ECDSA keys")
 	})
 }
 
@@ -1648,7 +1466,7 @@ func TestMiddleware_AuthzBeforeTouchAndFailClosedOnRevocation(t *testing.T) {
 	store := newMemoryStore()
 	cfg := testConfig()
 	cfg.IdleTimeout = 10 * time.Minute
-	svc, err := NewService(store, cfg)
+	svc, err := NewService(store, testCookieManager(t), cfg)
 	require.NoError(t, err)
 
 	t.Run("403 RequireWorkspace does not extend LastActivityAt", func(t *testing.T) {
@@ -1679,7 +1497,7 @@ func TestMiddleware_AuthzBeforeTouchAndFailClosedOnRevocation(t *testing.T) {
 
 	t.Run("concurrent revocation during TouchSessionIfNeeded fails closed and evicts cookie", func(t *testing.T) {
 		revStore := &revokingOnTouchStore{memoryStore: newMemoryStore()}
-		revSvc, err := NewService(revStore, cfg)
+		revSvc, err := NewService(revStore, testCookieManager(t), cfg)
 		require.NoError(t, err)
 
 		wInit := httptest.NewRecorder()
@@ -1732,6 +1550,14 @@ type revokingOnTouchStore struct {
 }
 
 func (r *revokingOnTouchStore) TouchSession(ctx context.Context, id string, lastActivityAt time.Time) error {
-	_ = r.memoryStore.RevokeSession(ctx, id, time.Now().UTC())
-	return r.memoryStore.TouchSession(ctx, id, lastActivityAt)
+	revokeErr := r.RevokeSession(ctx, id, time.Now().UTC())
+	if revokeErr != nil {
+		return fmt.Errorf("revoke session before touch: %w", revokeErr)
+	}
+
+	touchErr := r.memoryStore.TouchSession(ctx, id, lastActivityAt)
+	if touchErr != nil {
+		return fmt.Errorf("touch session after revocation: %w", touchErr)
+	}
+	return nil
 }

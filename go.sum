@@ -1,7 +1,7 @@
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=
-github.com/golang-jwt/jwt/v5 v5.3.1/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
+github.com/golang-jwt/jwt/v5 v5.4.0 h1:jJN4zDEjOuLrf58D7fEGYMrWDiGczMt+IavHmCc8lvM=
+github.com/golang-jwt/jwt/v5 v5.4.0/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
@@ -10,8 +10,8 @@ github.com/klauspost/compress v1.20.3 h1:zWNoFqq/lSuYQRim3dUXlXeA0IqwuZGicdG5ZTf
 github.com/klauspost/compress v1.20.3/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/oneweave/event-id v1.1.0 h1:oVL+wCbMpDKLkJ7NSuUPfR/t40siXCth83ZDF9Z0J94=
 github.com/oneweave/event-id v1.1.0/go.mod h1:s1FGAKBZx8TFI+LVudaylirxmWLctbM2l3DhvDmd1eU=
-github.com/stfsy/go-jwt-cookie v1.4.0 h1:mWEwgYxhbl9ALN+OrTDbKHpxicxLI5B1h27scc4DFpI=
-github.com/stfsy/go-jwt-cookie v1.4.0/go.mod h1:ct5sqh1uZFdGU22vLNJDUendWLc88b7he1E1L3kmkdo=
+github.com/stfsy/go-jwt-cookie v1.5.0 h1:tRneKEXDR9BtsuozyUsd5IEnr1siTdFntdYZkVYJ27M=
+github.com/stfsy/go-jwt-cookie v1.5.0/go.mod h1:1cT8UL/4a5wIDyKC78VLuwbJlGVUx7Pgxubbl9/0I+A=
 github.com/stfsy/go-mongodb-queries v1.0.0 h1:eUis8JfIxeV60azf1k8kVIAnhiRf9N6Z22ZIOrvW0Xc=
 github.com/stfsy/go-mongodb-queries v1.0.0/go.mod h1:xPPs0qb6RUhgO+iiW6KmS67xDsRHEsQk08kUxVLu93k=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=

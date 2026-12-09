@@ -29,8 +29,8 @@ This directory is a standalone module candidate under
    - The previous session ID is immediately rendered invalid (`ErrSessionRevoked`), mitigating session hijacking and concurrency race conditions.
 
 5. **Cookie Security Attributes & RFC Compliance**:
-   - In accordance with OWASP ASVS v4.0 and RFC 6265bis, session cookies strictly configure `HttpOnly: true`, `Secure: true` (in production), and `SameSite: Lax` (or `Strict`).
-   - `ClearCookie` mirrors configured cookie attributes (`Name`, `Domain`, `Path`, `Secure`, `SameSite`) to guarantee reliable browser session termination.
+   - The caller configures a `jwtcookie.CookieManager` with the required cookie security attributes.
+   - Cookie issuance and clearing are delegated to that manager, keeping `Name`, `Domain`, `Path`, `Secure`, `HttpOnly`, and `SameSite` consistent.
 
 6. **Inactivity (Idle) Timeout Enforcement**:
    - Supports sliding session inactivity limits (`IdleTimeout`) in accordance with OWASP ASVS §3.3.1 and NIST SP 800-63B.
@@ -116,7 +116,11 @@ Configured via `MongoStore.EnsureIndexes(ctx)`:
 
 ```go
 import (
+    "context"
+    "net/http"
     "time"
+
+    jwtcookie "github.com/stfsy/go-jwt-cookie"
     "github.com/stfsy/go-mongodb-session"
     "go.mongodb.org/mongo-driver/v2/mongo"
 )
@@ -132,37 +136,36 @@ func SetupSessionService(db *mongo.Database, jwtSecret, kidSalt string) (*sessio
         return nil, err
     }
 
-    return session.NewService(store, session.Config{
-        Algorithm:    session.AlgorithmHS256, // Or AlgorithmES256 / AlgorithmRS256 for asymmetric signing
-        Secret:       jwtSecret,
-        KidSalt:      kidSalt,
-        CookieName:   "__Host-app_session",
-        Path:         "/",
-        Secure:       true,
-        SameSite:     http.SameSiteStrictMode,
-        TTL:          12 * time.Hour,
-        IdleTimeout:  1 * time.Hour,
-        Issuer:       "https://example.com",
-        Audience:     "example-dashboard",
+    cookieManager, err := jwtcookie.NewCookieManager(
+        jwtcookie.WithCookieName("__Host-app_session"),
+        jwtcookie.WithPath("/"),
+        jwtcookie.WithSecure(true),
+        jwtcookie.WithHTTPOnly(true),
+        jwtcookie.WithSameSite(http.SameSiteStrictMode),
+        jwtcookie.WithSigningMethodHS256(),
+        jwtcookie.WithSigningKeyHMAC([]byte(jwtSecret), []byte(kidSalt)),
+        jwtcookie.WithValidationKeysHMAC([][]byte{[]byte(jwtSecret)}),
+        jwtcookie.WithIssuer("https://example.com"),
+        jwtcookie.WithAudience("example-dashboard"),
+    )
+    if err != nil {
+        return nil, err
+    }
+
+    return session.NewService(store, cookieManager, session.Config{
+        TTL:         12 * time.Hour,
+        IdleTimeout: 1 * time.Hour,
     })
 }
 ```
 
-`Algorithm` defaults to `AlgorithmHS256` when only HMAC fields (`Secret`, `KidSalt`) are provided.
-For symmetric HMAC, `Secret` must meet the algorithm's minimum byte length (`32` bytes for `HS256`,
-`48` for `HS384`, `64` for `HS512`) and entropy checks, and `KidSalt` must be at least `16` bytes
-and distinct from any signing secret.
-
-For asymmetric signing, configure `Algorithm` (`ES256`/`ES384`/`ES512` or
-`RS256`/`RS384`/`RS512`/`PS256`/`PS384`/`PS512`) with `ECDSAPrivateKey` / `RSAPrivateKey`,
-and optionally pass `ECDSAPublicKeys` / `RSAPublicKeys` for rotated previous public keys.
-`jwtcookie.CookieManager` is always required, so a signing key must be provided.
+The caller owns all cookie and signing policy through `jwtcookie.CookieManager`, including algorithm
+selection, signing keys, validation keys, key rotation, issuer, audience, and cookie security
+attributes. The session package requires a non-nil, fully configured manager.
 
 `TTL` must be a whole number of seconds between `1s` and `MaxAllowedTTL` (`7 * 24h`) so server
-expiry, JWT `exp`, and cookie `Max-Age` stay aligned.
-`AllowInsecureCookies` is the only local-development escape hatch for `Secure: false`; it must
-never be enabled in production. Cookie prefixes `__Host-`, `__Secure-`, and `__Http-` are
-forbidden whenever `Secure` is `false`.
+expiry, JWT `exp`, and cookie `Max-Age` stay aligned. The service overrides the cookie manager's
+default max age per issuance so workspace rotation can preserve the original remaining lifetime.
 
 Production deployments without cross-subdomain cookie sharing should always use a `__Host-`
 prefixed cookie name (`__Host-app_session`, with `Secure: true`, `Path: "/"`, and `Domain: ""`)
@@ -287,7 +290,10 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
         _ = h.sessionSvc.RevokeSession(r.Context(), sess.ID)
     }
     // Expire the cookie on client
-    h.sessionSvc.ClearCookie(w, r)
+    if err := h.sessionSvc.ClearCookie(w); err != nil {
+        http.Error(w, "failed to clear cookie", http.StatusInternalServerError)
+        return
+    }
 }
 ```
 

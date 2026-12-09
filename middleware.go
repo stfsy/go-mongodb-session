@@ -65,8 +65,9 @@ func (s *Service) RequireSession(cfg ...MiddlewareConfig) (func(http.Handler) ht
 
 				// Evict dead cookie from client storage immediately on terminal authentication failures
 				if isTerminalSessionError(err) {
-					if _, cookieErr := r.Cookie(s.cookieName); cookieErr == nil {
-						s.ClearCookie(w, r)
+					clearErr := s.ClearCookie(w)
+					if clearErr != nil {
+						slog.ErrorContext(r.Context(), "clear invalid session cookie failed", "err", clearErr)
 					}
 				}
 
@@ -86,8 +87,9 @@ func (s *Service) RequireSession(cfg ...MiddlewareConfig) (func(http.Handler) ht
 					"err", err,
 				)
 				if isTerminalSessionError(err) {
-					if _, cookieErr := r.Cookie(s.cookieName); cookieErr == nil {
-						s.ClearCookie(w, r)
+					clearErr := s.ClearCookie(w)
+					if clearErr != nil {
+						slog.ErrorContext(r.Context(), "clear invalid session cookie failed", "err", clearErr)
 					}
 					writeJSONError(w, http.StatusUnauthorized, "Unauthorized", sanitizeSessionError(err))
 					return

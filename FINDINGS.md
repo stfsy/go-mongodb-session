@@ -70,7 +70,7 @@ This document records the security findings identified during the OWASP ASVS 4.0
 | **SEC-26** | Symmetric-Only `HS256` & Weak Key/Entropy Validation | **MEDIUM** | CWE-321<br>ASVS V6.2 | `service.go` | Added `ES256`/`ES384`/`ES512` and `RS*`/`PS*` via `CookieManager`; added entropy, duplicate, curve, and RSA >=2048-bit key checks. |
 | **SEC-27** | Touch-Before-Authz, Fail-Open on Concurrent Revocation & Expired Touch | **LOW** | CWE-613<br>ASVS V3.3 | `middleware.go`<br>`mongo_store.go` | Enforced `RequireWorkspace` before touch, failed closed + evicted cookie on terminal touch errors, and filtered `expires_at > now` in `TouchSession`. |
 | **SEC-HOST** | Missing RFC 6265bis `__Host-` Cookie Prefix Specification Enforcement | **MEDIUM** | CWE-614<br>ASVS V3.4.4 | `service.go` | Added programmatic validation requiring `Secure: true`, `Path: "/"`, and forbidding `Domain` when cookie starts with `__Host-`. |
-| **SEC-EVICT** | Defunct Cookie Retention on Terminal Authentication Failure (401 Redirect Loop) | **LOW** | CWE-613<br>ASVS V3.2.3 | `middleware.go` | Middleware detects terminal failures (`isTerminalSessionError`) and issues `ClearCookie(w, r)` to purge invalid client cookies. |
+| **SEC-EVICT** | Defunct Cookie Retention on Terminal Authentication Failure (401 Redirect Loop) | **LOW** | CWE-613<br>ASVS V3.2.3 | `middleware.go` | Middleware detects terminal failures (`isTerminalSessionError`) and calls the configured cookie manager's clear operation to purge invalid client cookies. |
 | **SEC-CORS** | Cross-Origin Preflight (`OPTIONS`) Handling | **LOW** | W3C CORS / Fetch | `middleware.go` | Removed bypass option; `RequireSession` enforces authentication on `OPTIONS` (CORS belongs outside auth middleware). |
 
 ---
@@ -159,7 +159,7 @@ This document records the security findings identified during the OWASP ASVS 4.0
 ### SEC-EVICT: Defunct Cookie Retention on Terminal Authentication Failure
 - **Severity:** Low (CWE-613, OWASP ASVS V3.2.3)
 - **Problem:** When a client sent an expired, revoked, or corrupted cookie, the server returned `401 Unauthorized` without evicting the dead cookie. Browsers continued resending the defunct cookie, causing repeated failures or redirect loops.
-- **Fix:** Added `isTerminalSessionError(err)` detection in `RequireSession`. If a request carries a session cookie and encounters a terminal failure, the middleware calls `s.ClearCookie(w, r)` to immediately clear the cookie from the client.
+- **Fix:** Added `isTerminalSessionError(err)` detection in `RequireSession`. A terminal failure clears the configured cookie through `CookieManager.ClearJWTCookie`.
 
 ### SEC-17: Path Traversal Authentication Bypass in `ExcludedPaths` Matching
 - **Severity:** High (CWE-288 / CWE-22, OWASP ASVS V4.1)
