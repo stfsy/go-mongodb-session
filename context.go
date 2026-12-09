@@ -8,8 +8,7 @@ type contextKey struct {
 
 var sessionContextKey = &contextKey{name: "auth_session"}
 
-// WithSession injects an authenticated Session into the context.
-func WithSession(ctx context.Context, s *Session) context.Context {
+func withSession(ctx context.Context, s *Session) context.Context {
 	return context.WithValue(ctx, sessionContextKey, s)
 }
 
@@ -49,9 +48,4 @@ func HasRoleIDInContext(ctx context.Context, roleID string) bool {
 		return s.HasRoleID(roleID)
 	}
 	return false
-}
-
-// HasRoleInContext is an alias for HasRoleIDInContext.
-func HasRoleInContext(ctx context.Context, roleID string) bool {
-	return HasRoleIDInContext(ctx, roleID)
 }

@@ -24,7 +24,7 @@ This directory is a standalone module candidate under
    - All sessions for a user or workspace can be revoked in bulk on password change, suspension, or workspace deletion (`RevokeAllUserSessions`, `RevokeAllWorkspaceSessions`).
 
 4. **Session ID Rotation on Workspace Switch (Revoke & Rotate)**:
-   - Switching workspaces constitutes a privilege boundary transition. To prevent session fixation, privilege leakage, and ambiguous audit logs, `SwitchWorkspace(w, r, sessionID, targetWorkspaceID, roleIDs)` verifies session ownership from caller context, immediately revokes the old session server-side via atomic CAS, and issues a brand-new rotated session with a fresh HTTP-only JWT cookie.
+   - Switching workspaces constitutes a privilege boundary transition. To prevent session fixation, privilege leakage, and ambiguous audit logs, `SwitchWorkspace(w, r, SwitchWorkspaceInput)` resolves the authenticated session from caller context or the request cookie, immediately revokes the old session server-side via atomic CAS, and issues a brand-new rotated session with a fresh HTTP-only JWT cookie.
    - Metadata between workspaces is isolated to prevent cross-tenant data leakage.
    - The previous session ID is immediately rendered invalid (`ErrSessionRevoked`), mitigating session hijacking and concurrency race conditions.
 
@@ -54,7 +54,7 @@ session-module/
 ├── mongo_store.go        # MongoDB v2 driver implementation with automated index & TTL creation
 ├── mongo_store_test.go   # Integration tests for MongoStore against local MongoDB
 ├── service.go            # Session lifecycle & go-jwt-cookie integration (CreateSessionAndSetCookie, ValidateCookie, etc.)
-├── context.go            # Context injection & extraction helpers (WithSession, SessionFromContext, UserIDFromContext)
+├── context.go            # Private context injection and public extraction helpers
 ├── middleware.go         # Standard net/http middleware (RequireSession)
 └── session_test.go       # Hermetic unit tests covering cookie lifecycle, revocation, and middleware
 ```
@@ -274,7 +274,10 @@ func (h *WorkspaceHandler) Switch(w http.ResponseWriter, r *http.Request) {
 
     // Revoke old session and issue fresh rotated session with updated cookie
     // (preserves the caller's remaining absolute session lifetime)
-    newSess, err := h.sessionSvc.SwitchWorkspace(w, r, sess.ID, targetWorkspaceID, []string{mem.RoleID})
+    newSess, err := h.sessionSvc.SwitchWorkspace(w, r, session.SwitchWorkspaceInput{
+        WorkspaceID: targetWorkspaceID,
+        RoleIDs:     []string{mem.RoleID},
+    })
     if err != nil {
         http.Error(w, "switch failed", http.StatusInternalServerError)
         return

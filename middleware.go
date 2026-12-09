@@ -81,7 +81,7 @@ func (s *Service) RequireSession(cfg ...MiddlewareConfig) (func(http.Handler) ht
 			}
 
 			// Throttled sliding inactivity touch
-			if err := s.TouchSessionIfNeeded(r.Context(), sess); err != nil {
+			if err := s.touchSessionIfNeeded(r.Context(), sess); err != nil {
 				slog.WarnContext(r.Context(), "refresh active session activity failed",
 					"session_id", sess.ID,
 					"err", err,
@@ -96,7 +96,7 @@ func (s *Service) RequireSession(cfg ...MiddlewareConfig) (func(http.Handler) ht
 				}
 			}
 
-			ctx := WithSession(r.Context(), sess)
+			ctx := withSession(r.Context(), sess)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}, nil

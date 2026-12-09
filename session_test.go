@@ -529,9 +529,12 @@ func TestSwitchWorkspace(t *testing.T) {
 	// Switch workspace server-side: revokes old session, creates new rotated session and sets new cookie
 	wSwitch := httptest.NewRecorder()
 	switchReq := httptest.NewRequest(http.MethodPost, "/api/admin/workspaces/switch", nil)
-	switchReq.AddCookie(oldCookie)
+	switchReq = switchReq.WithContext(withSession(switchReq.Context(), extracted))
 
-	newSess, err := svc.SwitchWorkspace(wSwitch, switchReq, sess.ID, "ws_two", []string{"role_switch_1", "role_switch_2"})
+	newSess, err := svc.SwitchWorkspace(wSwitch, switchReq, SwitchWorkspaceInput{
+		WorkspaceID: "ws_two",
+		RoleIDs:     []string{"role_switch_1", "role_switch_2"},
+	})
 	require.NoError(t, err)
 	assert.NotEqual(t, sess.ID, newSess.ID, "session ID should rotate on workspace switch")
 	assert.Equal(t, "ws_two", newSess.WorkspaceID)
@@ -764,7 +767,6 @@ func TestContextHelpers(t *testing.T) {
 	assert.Empty(t, WorkspaceIDFromContext(ctx))
 	assert.Empty(t, RoleIDsFromContext(ctx))
 	assert.False(t, HasRoleIDInContext(ctx, "role_test"))
-	assert.False(t, HasRoleInContext(ctx, "role_test"))
 	_, ok := SessionFromContext(ctx)
 	assert.False(t, ok)
 
@@ -776,7 +778,7 @@ func TestContextHelpers(t *testing.T) {
 		RoleIDs:     []string{"role_custom_1", "role_custom_2"},
 	}
 
-	ctxWith := WithSession(ctx, s)
+	ctxWith := withSession(ctx, s)
 	extracted, ok := SessionFromContext(ctxWith)
 	assert.True(t, ok)
 	assert.Equal(t, "ses_123", extracted.ID)
@@ -784,11 +786,8 @@ func TestContextHelpers(t *testing.T) {
 	assert.Equal(t, "ws_xyz", WorkspaceIDFromContext(ctxWith))
 	assert.Equal(t, []string{"role_custom_1", "role_custom_2"}, RoleIDsFromContext(ctxWith))
 	assert.True(t, HasRoleIDInContext(ctxWith, "role_custom_1"))
-	assert.True(t, HasRoleInContext(ctxWith, "role_custom_1"))
 	assert.True(t, HasRoleIDInContext(ctxWith, "role_custom_2"))
-	assert.True(t, HasRoleInContext(ctxWith, "role_custom_2"))
 	assert.False(t, HasRoleIDInContext(ctxWith, "role_other"))
-	assert.False(t, HasRoleInContext(ctxWith, "role_other"))
 }
 
 func TestMiddleware_RejectsUnsafeExcludedPaths(t *testing.T) {
@@ -865,14 +864,23 @@ func TestSwitchWorkspace_Security_IDOR_And_Metadata(t *testing.T) {
 	require.NoError(t, err)
 	attackerCookie := wAttacker.Result().Cookies()[0]
 
-	// 1. Attacker attempts to switch workspace using victim's session ID (IDOR)
+	// 1. A switch without middleware context targets only the request cookie's session.
 	wSwitch := httptest.NewRecorder()
 	switchReq := httptest.NewRequest(http.MethodPost, "/switch", nil)
-	switchReq.AddCookie(attackerCookie) // Attacker's cookie in request
+	switchReq.AddCookie(attackerCookie)
 
-	_, err = svc.SwitchWorkspace(wSwitch, switchReq, victimSess.ID, "ws_target", []string{"role_admin"})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "cannot switch workspace for another session")
+	attackerSwitched, err := svc.SwitchWorkspace(wSwitch, switchReq, SwitchWorkspaceInput{
+		WorkspaceID: "ws_target",
+		RoleIDs:     []string{"role_admin"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "usr_attacker", attackerSwitched.UserID)
+	assert.NotEqual(t, victimSess.ID, attackerSwitched.ID)
+
+	victimReq := httptest.NewRequest(http.MethodGet, "/api", nil)
+	victimReq.AddCookie(wVictim.Result().Cookies()[0])
+	_, err = svc.ValidateCookie(victimReq)
+	require.NoError(t, err)
 
 	// 2. Legitimate switch with isolated fresh metadata
 	wLegit := httptest.NewRecorder()
@@ -881,7 +889,11 @@ func TestSwitchWorkspace_Security_IDOR_And_Metadata(t *testing.T) {
 	legitReq.AddCookie(victimCookie)
 
 	targetMeta := map[string]any{"workspace_role": "billing_admin"}
-	switchedSess, err := svc.SwitchWorkspace(wLegit, legitReq, victimSess.ID, "ws_victim_2", []string{"role_billing"}, targetMeta)
+	switchedSess, err := svc.SwitchWorkspace(wLegit, legitReq, SwitchWorkspaceInput{
+		WorkspaceID: "ws_victim_2",
+		RoleIDs:     []string{"role_billing"},
+		Metadata:    targetMeta,
+	})
 	require.NoError(t, err)
 	assert.Equal(t, "usr_victim", switchedSess.UserID)
 	assert.Equal(t, "ws_victim_2", switchedSess.WorkspaceID)
@@ -1246,7 +1258,10 @@ func TestSwitchWorkspace_PreservesLifetimeAndEnforcesIdleAndLastActivity(t *test
 	switchReq := httptest.NewRequest(http.MethodPost, "/switch", nil)
 	switchReq.AddCookie(origCookie)
 
-	rotated, err := svc.SwitchWorkspace(wSwitch, switchReq, origSess.ID, "ws_2", []string{"role_admin"})
+	rotated, err := svc.SwitchWorkspace(wSwitch, switchReq, SwitchWorkspaceInput{
+		WorkspaceID: "ws_2",
+		RoleIDs:     []string{"role_admin"},
+	})
 	require.NoError(t, err)
 	assert.True(t, rotated.ExpiresAt.Equal(origExpiry), "rotated session must preserve original absolute ExpiresAt")
 
@@ -1279,9 +1294,11 @@ func TestSwitchWorkspace_PreservesLifetimeAndEnforcesIdleAndLastActivity(t *test
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/switch", nil)
-		req = req.WithContext(WithSession(req.Context(), idleSess))
+		req = req.WithContext(withSession(req.Context(), idleSess))
 
-		_, err := svc.SwitchWorkspace(rec, req, idleSess.ID, "ws_2", nil)
+		_, err := svc.SwitchWorkspace(rec, req, SwitchWorkspaceInput{
+			WorkspaceID: "ws_2",
+		})
 		assert.ErrorIs(t, err, ErrSessionIdleTimeout)
 	})
 
@@ -1297,9 +1314,11 @@ func TestSwitchWorkspace_PreservesLifetimeAndEnforcesIdleAndLastActivity(t *test
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/switch", nil)
-		req = req.WithContext(WithSession(req.Context(), zeroSess))
+		req = req.WithContext(withSession(req.Context(), zeroSess))
 
-		_, err := svc.SwitchWorkspace(rec, req, zeroSess.ID, "ws_2", nil)
+		_, err := svc.SwitchWorkspace(rec, req, SwitchWorkspaceInput{
+			WorkspaceID: "ws_2",
+		})
 		assert.ErrorIs(t, err, ErrSessionInactive)
 	})
 }
@@ -1324,7 +1343,7 @@ func TestValidateCookie_RejectsEmptyLastActivityAt(t *testing.T) {
 	_, err = svc.ValidateCookie(r)
 	assert.ErrorIs(t, err, ErrSessionInactive)
 
-	err = svc.TouchSessionIfNeeded(context.Background(), &Session{
+	err = svc.touchSessionIfNeeded(context.Background(), &Session{
 		ID:     sess.ID,
 		Status: StatusActive,
 	})
@@ -1495,7 +1514,7 @@ func TestMiddleware_AuthzBeforeTouchAndFailClosedOnRevocation(t *testing.T) {
 		store.mu.RUnlock()
 	})
 
-	t.Run("concurrent revocation during TouchSessionIfNeeded fails closed and evicts cookie", func(t *testing.T) {
+	t.Run("concurrent revocation during touch fails closed and evicts cookie", func(t *testing.T) {
 		revStore := &revokingOnTouchStore{memoryStore: newMemoryStore()}
 		revSvc, err := NewService(revStore, testCookieManager(t), cfg)
 		require.NoError(t, err)

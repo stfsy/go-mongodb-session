@@ -245,12 +245,10 @@ func (s *Service) RevokeAllWorkspaceSessions(ctx context.Context, workspaceID st
 
 // SwitchWorkspace revokes the active session and creates a new rotated session bound to the target workspace
 // and role IDs, issuing a fresh HTTP-only JWT cookie on the response to prevent session fixation and privilege boundary leakage.
-// It verifies that the caller owns the active session, enforces idle timeout, and preserves the caller's remaining absolute lifetime.
-func (s *Service) SwitchWorkspace(w http.ResponseWriter, r *http.Request, sessionID, targetWorkspaceID string, roleIDs []string, metadata ...map[string]any) (*Session, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return nil, fmt.Errorf("session ID is required")
-	}
-	targetWorkspaceID = strings.TrimSpace(targetWorkspaceID)
+// It resolves the active session from the request context or cookie, enforces idle timeout,
+// and preserves the caller's remaining absolute lifetime.
+func (s *Service) SwitchWorkspace(w http.ResponseWriter, r *http.Request, input SwitchWorkspaceInput) (*Session, error) {
+	targetWorkspaceID := strings.TrimSpace(input.WorkspaceID)
 	if targetWorkspaceID == "" {
 		return nil, fmt.Errorf("target workspace ID is required")
 	}
@@ -262,10 +260,6 @@ func (s *Service) SwitchWorkspace(w http.ResponseWriter, r *http.Request, sessio
 		if err != nil {
 			return nil, fmt.Errorf("validate caller session for switch: %w", err)
 		}
-	}
-
-	if callerSess.ID != sessionID {
-		return nil, errors.New("cannot switch workspace for another session")
 	}
 
 	now := time.Now().UTC()
@@ -306,20 +300,15 @@ func (s *Service) SwitchWorkspace(w http.ResponseWriter, r *http.Request, sessio
 		userAgent = callerSess.UserAgent
 	}
 
-	var newMeta map[string]any
-	if len(metadata) > 0 && metadata[0] != nil {
-		newMeta = metadata[0]
-	}
-
 	newSess := &Session{
 		ID:             newSessionID,
 		UserID:         strings.TrimSpace(callerSess.UserID),
 		WorkspaceID:    targetWorkspaceID,
-		RoleIDs:        roleIDs,
+		RoleIDs:        input.RoleIDs,
 		Status:         StatusActive,
 		IPAddress:      strings.TrimSpace(ip),
 		UserAgent:      strings.TrimSpace(userAgent),
-		Metadata:       newMeta,
+		Metadata:       input.Metadata,
 		ExpiresAt:      expiresAt,
 		LastActivityAt: now,
 		CreatedAt:      now,
@@ -357,9 +346,9 @@ func (s *Service) TouchSession(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-// TouchSessionIfNeeded updates last_activity_at if sufficient time has elapsed since the last touch.
+// touchSessionIfNeeded updates last_activity_at if sufficient time has elapsed since the last touch.
 // This implements a throttled sliding inactivity window without write-amplifying on every request.
-func (s *Service) TouchSessionIfNeeded(ctx context.Context, sess *Session) error {
+func (s *Service) touchSessionIfNeeded(ctx context.Context, sess *Session) error {
 	if sess == nil {
 		return nil
 	}

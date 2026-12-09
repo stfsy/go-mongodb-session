@@ -56,11 +56,6 @@ func (s *Session) HasRoleID(roleID string) bool {
 	return false
 }
 
-// HasRole is an alias for HasRoleID.
-func (s *Session) HasRole(roleID string) bool {
-	return s.HasRoleID(roleID)
-}
-
 // CreateSessionInput provides parameters required to initialize a new server-side session.
 type CreateSessionInput struct {
 	UserID      string         // Required: user ID (usr_...)
@@ -69,4 +64,11 @@ type CreateSessionInput struct {
 	IPAddress   string         // Optional: client IP address
 	UserAgent   string         // Optional: client User-Agent
 	Metadata    map[string]any // Optional: application-specific session metadata
+}
+
+// SwitchWorkspaceInput provides the target workspace state for a session rotation.
+type SwitchWorkspaceInput struct {
+	WorkspaceID string         // Required: target workspace ID (ws_...)
+	RoleIDs     []string       // Optional: role IDs within the target workspace
+	Metadata    map[string]any // Optional: metadata scoped to the target workspace
 }

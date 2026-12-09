@@ -37,7 +37,7 @@ This document records the security findings identified during the OWASP ASVS 4.0
 - **Location:** `service.go`, `models.go`, `context.go`, `mongo_store.go`
 - **Problem:**
   1. `models.go` declares `validate:"..."` struct tags, but no validator runs in `MongoStore.CreateSession` (which also inserts `Metadata` directly via `InsertOne` without `$`/`.` key validation).
-  2. `TouchSessionIfNeeded` mutates `sess.LastActivityAt = now` directly on `*Session` without synchronization (potential data race if concurrent goroutines read `SessionFromContext`), and `RoleIDs` is stored/returned without `slices.Clone`, allowing callers to mutate role slices in place.
+  2. `touchSessionIfNeeded` mutates `sess.LastActivityAt = now` directly on `*Session` without synchronization (potential data race if concurrent goroutines read `SessionFromContext`), and `RoleIDs` is stored/returned without `slices.Clone`, allowing callers to mutate role slices in place.
 - **Recommended Fix:** Validate required fields and `Metadata` keys in `CreateSession` / `MongoStore.CreateSession`, clone `RoleIDs` and `Metadata` on creation and context access, and avoid unsynchronized mutation of `*Session` shared via context.
 
 ---
@@ -46,7 +46,7 @@ This document records the security findings identified during the OWASP ASVS 4.0
 
 | Finding ID | Vulnerability / Finding | Severity | Standards / CWE | Primary Files | Remediation Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **SEC-01** | Insecure Direct Object Reference (IDOR) & Session Hijacking in `SwitchWorkspace` | **CRITICAL** | CWE-639<br>ASVS V4.1 | `service.go` | Bound session resolution to caller's authenticated context/cookie; validated `callerSess.ID == sessionID` before rotating. |
+| **SEC-01** | Insecure Direct Object Reference (IDOR) & Session Hijacking in `SwitchWorkspace` | **CRITICAL** | CWE-639<br>ASVS V4.1 | `service.go` | Removed caller-supplied session IDs; workspace rotation now targets only the authenticated context/cookie session. |
 | **SEC-02** | Cookie Security Flags (`Secure`, `SameSite`, `Domain`) Silently Dropped | **HIGH** | CWE-614<br>ASVS V3.4 | `service.go` | Propagated `WithSecure`, `WithSameSite`, and `WithDomain` into `jwtcookie.NewCookieManager` options during initialization. |
 | **SEC-03** | Race Condition Enabling Session Duplication on Invalidation | **HIGH** | CWE-362<br>ASVS V3.2 | `mongo_store.go` | Implemented atomic Compare-And-Swap (CAS) update in `RevokeSession` filtering on `status: StatusActive`. |
 | **SEC-04** | Cross-Site Request Forgery (CSRF) Surface via Unset `SameSite` Mode | **HIGH** | CWE-352<br>ASVS V4.2 | `service.go` | Rejects zero/default `SameSite` configuration and requires an explicit Lax, Strict, or Secure None mode. |
@@ -55,14 +55,14 @@ This document records the security findings identified during the OWASP ASVS 4.0
 | **SEC-07** | Inactivity (Idle) Timeout Omission Leading to Indefinite Session Retention | **MEDIUM** | CWE-613<br>ASVS V3.3 | `service.go`<br>`store.go` | Added `idleTimeout` and `LastActivityAt` tracking with enforcement in `ValidateCookie` returning `ErrSessionIdleTimeout`. |
 | **SEC-08** | Cross-Tenant Metadata Bleed During Workspace Switching | **MEDIUM** | CWE-200<br>ASVS V14.1 | `service.go` | Disconnected legacy session metadata in `SwitchWorkspace`; new workspace session requires explicit caller-supplied metadata. |
 | **SEC-09** | Absence of Zero-Downtime Secret Key Rotation & Key Length Checks | **LOW** | CWE-321<br>ASVS V6.4 | `service.go` | Added `PreviousSecrets []string` to `Config` for multi-key validation; enforced minimum 32-byte secret length for HS256. |
-| **SEC-11** | The Static Idle Timeout Paradox & Database Write Amplification | **HIGH** | CWE-613<br>ASVS V3.3.1 | `service.go`<br>`middleware.go` | Added `TouchSessionIfNeeded` implementing a debounced sliding window (threshold >= 20% of `idleTimeout` or 1 min). |
+| **SEC-11** | The Static Idle Timeout Paradox & Database Write Amplification | **HIGH** | CWE-613<br>ASVS V3.3.1 | `service.go`<br>`middleware.go` | Added `touchSessionIfNeeded` implementing a debounced sliding window (threshold >= 20% of `idleTimeout` or 1 min). |
 | **SEC-12** | IDOR in Self-Service Session Revocation (`RevokeSession` Missing Tenant Scope) | **MEDIUM** | CWE-639<br>ASVS V4.1.1 | `store.go`<br>`mongo_store.go`<br>`service.go` | Introduced `RevokeUserSession(ctx, userID, sessionID)` with CAS filter on `_id`, `user_id`, and `status: StatusActive`. |
 | **SEC-13** | Zombie / Expired Sessions Returned in Active Session Audit (`ListUserSessions`) | **MEDIUM** | CWE-613<br>ASVS V3.3.2 | `mongo_store.go` | Added `expires_at: {"$gt": now}` filter to query, preventing sessions awaiting background TTL sweeps from appearing active. |
 | **SEC-14** | Unbounded Session Lifetime Ceiling (TTL Inflation) | **LOW** | CWE-400<br>ASVS V3.3.2 | `service.go` | Rejects configured TTLs above `MaxAllowedTTL` and removed per-session TTL override. |
 | **SEC-16** | Semantic Status Code Confusion in Workspace Enforcement (`400` vs. `403`) | **LOW** | RFC 9110 §15.5<br>ASVS V4.1 | `middleware.go` | Updated `RequireWorkspace` rejection from `400 Bad Request` to `403 Forbidden` for proper authorization boundary signaling. |
 | **SEC-17** | Path Traversal Authentication Bypass in `ExcludedPaths` Matching | **HIGH** | CWE-288<br>ASVS V4.1 | `middleware.go` | Rejected non-canonical/traversal paths (`.`, `..`, `//`, `\`, encoded `%2e`/`%2f`/`%5c`/`%00`) in `isPathExcluded`. |
 | **SEC-18** | Absolute TTL Bypass, Stale Idle Check & Orphaned Session in `SwitchWorkspace` | **HIGH** | CWE-613<br>ASVS V3.3.2 | `service.go` | Preserved `callerSess.ExpiresAt`, aligned rotated cookie `MaxAge`/JWT `exp`, enforced `validateSessionState`, and cleaned up on cookie error. |
-| **SEC-19** | Zero `LastActivityAt` Silently Bypasses Idle Timeout Enforcement | **MEDIUM** | CWE-613<br>ASVS V3.3.1 | `service.go` | Rejected sessions with zero `LastActivityAt` (`ErrSessionInactive`) in `validateSessionState` and `TouchSessionIfNeeded`. |
+| **SEC-19** | Zero `LastActivityAt` Silently Bypasses Idle Timeout Enforcement | **MEDIUM** | CWE-613<br>ASVS V3.3.1 | `service.go` | Rejected sessions with zero `LastActivityAt` (`ErrSessionInactive`) in `validateSessionState` and `touchSessionIfNeeded`. |
 | **SEC-20** | `UpdateSession` Missing Active-Status CAS Guard & `omitempty` Field Retention | **MEDIUM** | CWE-362<br>ASVS V3.2 | `mongo_store.go` | Added `status == StatusActive` CAS guard and explicitly `$unset` cleared optional fields in `MongoStore.UpdateSession`. |
 | **SEC-21** | Per-Session TTL Override, Sub-Second Truncation & `Secure` Flag Mismatch | **MEDIUM** | CWE-614<br>ASVS V3.4 | `service.go`<br>`models.go` | Removed `CreateSessionInput.TTL`, enforced whole-second TTL >= `1s`, passed `WithSecure(cfg.Secure)`, and forbade `__Secure-`/`__Http-` when `!Secure`. |
 | **SEC-22** | `AllowUnauthenticatedPreflight` Bypasses Auth for Arbitrary `OPTIONS` Requests | **MEDIUM** | CWE-284<br>ASVS V4.1 | `middleware.go` | Removed `AllowUnauthenticatedPreflight`; all `OPTIONS` requests require auth unless CORS middleware runs outside `RequireSession`. |
@@ -82,8 +82,8 @@ This document records the security findings identified during the OWASP ASVS 4.0
 - **Problem:** `SwitchWorkspace` previously accepted a raw client-supplied `sessionID` parameter and performed rotation without verifying that the authenticated caller owned that session. A malicious actor could provide another user's session ID to switch their workspace context or force session revocation.
 - **Fix:** 
   1. The caller's session is extracted from `r.Context()` or validated via `s.ValidateCookie(r)`.
-  2. The service enforces `callerSess.ID == sessionID`.
-  3. The active session is verified with `callerSess.IsActive()`.
+  2. `SwitchWorkspaceInput` contains only target workspace state, removing the caller-supplied session ID.
+  3. The active session is verified with `validateSessionState`.
   4. The prior session is atomically revoked before creating the rotated session.
 
 ### SEC-02: Cookie Security Flags Silently Dropped
@@ -119,7 +119,7 @@ This document records the security findings identified during the OWASP ASVS 4.0
 ### SEC-08: Cross-Tenant Metadata Bleed During Workspace Rotation
 - **Severity:** Medium (CWE-200, OWASP ASVS V14.1)
 - **Problem:** `SwitchWorkspace` previously copied existing session metadata wholesale to the newly rotated session, causing tenant-specific configuration, feature flags, or custom claims to bleed across workspace boundaries.
-- **Fix:** Updated `SwitchWorkspace` to accept explicit `metadata ...map[string]any`. Only metadata provided for the target workspace is associated with the new session, preventing cross-tenant leakage.
+- **Fix:** Updated `SwitchWorkspace` to accept explicit metadata through `SwitchWorkspaceInput`. Only metadata provided for the target workspace is associated with the new session, preventing cross-tenant leakage.
 
 ### SEC-09: Lack of Cryptographic Key Rotation & Static Salt Fallback
 - **Severity:** Low / Hardening (CWE-321, OWASP ASVS V6.4)
@@ -129,7 +129,7 @@ This document records the security findings identified during the OWASP ASVS 4.0
 ### SEC-11: Static Idle Timeout Paradox & Database Write Amplification
 - **Severity:** High (CWE-613, OWASP ASVS V3.3.1)
 - **Problem:** While `LastActivityAt` existed, it was never refreshed on active requests, causing actively browsing users to be abruptly logged out. Conversely, updating `LastActivityAt` synchronously on every HTTP request created severe database write amplification.
-- **Fix:** Introduced `TouchSessionIfNeeded(ctx, sess)` and wired it into `RequireSession`. The method updates `LastActivityAt` only when the time elapsed exceeds a debounce threshold (`max(idleTimeout / 5, 1m)`), preserving idle expiration security without overloading MongoDB.
+- **Fix:** Introduced `touchSessionIfNeeded(ctx, sess)` and wired it into `RequireSession`. The helper updates `LastActivityAt` only when the time elapsed exceeds a debounce threshold (`max(idleTimeout / 5, 1m)`), preserving idle expiration security without overloading MongoDB.
 
 ### SEC-12: IDOR in Self-Service Session Revocation
 - **Severity:** Medium (CWE-639, OWASP ASVS V4.1.1)
@@ -173,8 +173,8 @@ This document records the security findings identified during the OWASP ASVS 4.0
 
 ### SEC-19: Zero `LastActivityAt` Silently Bypasses Idle Timeout Enforcement
 - **Severity:** Medium (CWE-613, OWASP ASVS V3.3.1)
-- **Problem:** `ValidateCookie` and `TouchSessionIfNeeded` skipped idle-timeout enforcement and activity updates when `LastActivityAt.IsZero()`.
-- **Fix:** Both `validateSessionState` and `TouchSessionIfNeeded` now reject sessions with zero `LastActivityAt` (`ErrSessionInactive`).
+- **Problem:** `ValidateCookie` and `touchSessionIfNeeded` skipped idle-timeout enforcement and activity updates when `LastActivityAt.IsZero()`.
+- **Fix:** Both `validateSessionState` and `touchSessionIfNeeded` now reject sessions with zero `LastActivityAt` (`ErrSessionInactive`).
 
 ### SEC-20: `MongoStore.UpdateSession` Missing Active-Status CAS Guard & `omitempty` Field Retention
 - **Severity:** Medium (CWE-362 / CWE-284, OWASP ASVS V3.2)
@@ -203,8 +203,8 @@ This document records the security findings identified during the OWASP ASVS 4.0
 
 ### SEC-27: Touch-Before-Authz, Fail-Open on Concurrent Revocation & Expired Touch
 - **Severity:** Low (CWE-613 / CWE-755, OWASP ASVS V3.3)
-- **Problem:** `RequireSession` touched sessions before `RequireWorkspace` checks, failed open when `TouchSessionIfNeeded` encountered a concurrently revoked session, and `MongoStore.TouchSession` did not check `expires_at > now`.
-- **Fix:** Moved `RequireWorkspace` before `TouchSessionIfNeeded`, updated `RequireSession` to fail closed (`401` + cookie eviction) on terminal touch errors, and filtered `TouchSession` on `expires_at > now`.
+- **Problem:** `RequireSession` touched sessions before `RequireWorkspace` checks, failed open when `touchSessionIfNeeded` encountered a concurrently revoked session, and `MongoStore.TouchSession` did not check `expires_at > now`.
+- **Fix:** Moved `RequireWorkspace` before `touchSessionIfNeeded`, updated `RequireSession` to fail closed (`401` + cookie eviction) on terminal touch errors, and filtered `TouchSession` on `expires_at > now`.
 
 ---
 
