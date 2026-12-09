@@ -231,6 +231,11 @@ adminRouter := http.NewServeMux()
 // Require active session cookie (optionally requiring an active workspace)
 adminMiddleware, err := sessionSvc.RequireSession(session.MiddlewareConfig{
     RequireWorkspace: true,
+    ErrorHandler: func(w http.ResponseWriter, r *http.Request, status int, err error) {
+        // Optional: render application-specific problem responses.
+        // Without ErrorHandler, the middleware emits its default JSON response.
+        http.Error(w, http.StatusText(status), status)
+    },
 })
 if err != nil {
     return err
@@ -247,6 +252,14 @@ func adminHandler(w http.ResponseWriter, r *http.Request) {
     // Downstream services perform their domain-specific authorization checks here
 }
 ```
+
+`ErrorHandler` receives the wrapped session error. Token validation preserves
+the underlying `go-jwt-cookie`/JWT cause, so callers can use `errors.Is` with
+`session.ErrTokenExpired` or JWT validation sentinels.
+
+`Store` contains only the persistence operations used by `Service`.
+`MongoStore.UpdateSession` and `MongoStore.DeleteExpiredSessions` remain
+MongoDB-specific maintenance methods rather than requirements for custom stores.
 
     All requests (including `OPTIONS`) require a valid session unless matched by
     `ExcludedPaths`. Mount CORS middleware outside `RequireSession` if cross-origin
