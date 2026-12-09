@@ -38,8 +38,8 @@ type Store interface {
 	// RevokeAllWorkspaceSessions revokes all active sessions bound to the given workspace.
 	RevokeAllWorkspaceSessions(ctx context.Context, workspaceID string, revokedAt time.Time) error
 
-	// ListUserSessions returns all active sessions for a given user.
-	ListUserSessions(ctx context.Context, userID string) ([]*Session, error)
+	// ListUserSessions returns active sessions for a user whose last activity is at or after the cutoff.
+	ListUserSessions(ctx context.Context, userID string, lastActivityCutoff time.Time) ([]*Session, error)
 
 	// TouchSession updates the last activity timestamp for a session.
 	TouchSession(ctx context.Context, id string, lastActivityAt time.Time) error

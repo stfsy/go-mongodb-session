@@ -146,13 +146,16 @@ func (m *memoryStore) RevokeAllWorkspaceSessions(_ context.Context, workspaceID 
 	return nil
 }
 
-func (m *memoryStore) ListUserSessions(_ context.Context, userID string) ([]*Session, error) {
+func (m *memoryStore) ListUserSessions(_ context.Context, userID string, lastActivityCutoff time.Time) ([]*Session, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	var result []*Session
 	for _, s := range m.sessions {
-		if s.UserID == userID && s.Status == StatusActive && time.Now().UTC().Before(s.ExpiresAt) {
+		if s.UserID == userID &&
+			s.Status == StatusActive &&
+			time.Now().UTC().Before(s.ExpiresAt) &&
+			!s.LastActivityAt.Before(lastActivityCutoff) {
 			cp := *s
 			result = append(result, &cp)
 		}
@@ -1228,7 +1231,7 @@ func TestRevokeUserSession_Scoped(t *testing.T) {
 	assert.ErrorIs(t, err, ErrSessionRevoked)
 }
 
-func TestListUserSessions_FiltersExpired(t *testing.T) {
+func TestListUserSessions_FiltersExpiredAndIdle(t *testing.T) {
 	store := newMemoryStore()
 	svc, err := NewService(store, testCookieManager(t), testConfig())
 	require.NoError(t, err)
@@ -1246,6 +1249,18 @@ func TestListUserSessions_FiltersExpired(t *testing.T) {
 		UpdatedAt:      now,
 	}
 	require.NoError(t, store.CreateSession(context.Background(), sActive))
+
+	// Idle-expired session that is still unexpired in absolute time
+	sIdle := &Session{
+		ID:             "ses_idle_expired",
+		UserID:         "usr_filter_test",
+		Status:         StatusActive,
+		ExpiresAt:      now.Add(2 * time.Hour),
+		LastActivityAt: now.Add(-2 * time.Hour),
+		CreatedAt:      now.Add(-3 * time.Hour),
+		UpdatedAt:      now.Add(-2 * time.Hour),
+	}
+	require.NoError(t, store.CreateSession(context.Background(), sIdle))
 
 	// Expired session that hasn't been cleaned up by TTL
 	sExpired := &Session{

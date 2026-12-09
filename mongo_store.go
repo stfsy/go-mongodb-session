@@ -395,12 +395,13 @@ func (s *MongoStore) RevokeAllWorkspaceSessions(ctx context.Context, workspaceID
 	return nil
 }
 
-// ListUserSessions returns all active, unexpired sessions for a given user.
-func (s *MongoStore) ListUserSessions(ctx context.Context, userID string) ([]*Session, error) {
+// ListUserSessions returns active, unexpired sessions for a given user.
+func (s *MongoStore) ListUserSessions(ctx context.Context, userID string, lastActivityCutoff time.Time) ([]*Session, error) {
 	filter, err := mq.And(
 		mq.Eq("user_id", userID),
 		mq.Eq("status", StatusActive),
 		mq.Gt("expires_at", time.Now().UTC()),
+		mq.Gte("last_activity_at", lastActivityCutoff),
 	).Build()
 	if err != nil {
 		return nil, fmt.Errorf("build list user sessions filter: %w", err)

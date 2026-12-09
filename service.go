@@ -380,11 +380,21 @@ func (s *Service) ListUserSessions(ctx context.Context, userID string) ([]*Sessi
 		return nil, fmt.Errorf("user ID is required")
 	}
 
-	sessions, err := s.store.ListUserSessions(ctx, userID)
+	now := time.Now().UTC()
+	lastActivityCutoff := now.Add(-s.idleTimeout)
+	sessions, err := s.store.ListUserSessions(ctx, userID, lastActivityCutoff)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions for user %q: %w", userID, err)
 	}
-	return cloneSessions(sessions), nil
+
+	activeSessions := make([]*Session, 0, len(sessions))
+	for _, sess := range sessions {
+		if err := s.validateSessionState(sess, now); err != nil {
+			continue
+		}
+		activeSessions = append(activeSessions, cloneSession(sess))
+	}
+	return activeSessions, nil
 }
 
 // GetSession retrieves a single session by its unique ID.
@@ -398,12 +408,4 @@ func (s *Service) GetSession(ctx context.Context, sessionID string) (*Session, e
 		return nil, fmt.Errorf("get session %q: %w", sessionID, err)
 	}
 	return cloneSession(sess), nil
-}
-
-func cloneSessions(sessions []*Session) []*Session {
-	cloned := make([]*Session, len(sessions))
-	for i, session := range sessions {
-		cloned[i] = cloneSession(session)
-	}
-	return cloned
 }

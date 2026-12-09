@@ -209,7 +209,19 @@ func TestMongoStore_LifecycleAndIndexes(t *testing.T) {
 		require.NoError(t, store.CreateSession(ctx, s1))
 		require.NoError(t, store.CreateSession(ctx, s2))
 
-		list, err := store.ListUserSessions(ctx, userID)
+		sIdle := &Session{
+			ID:             "ses_batch_idle",
+			UserID:         userID,
+			WorkspaceID:    "ws_3",
+			Status:         StatusActive,
+			ExpiresAt:      expiresAt,
+			LastActivityAt: now.Add(-2 * time.Hour),
+			CreatedAt:      now.Add(-2 * time.Hour),
+			UpdatedAt:      now.Add(-2 * time.Hour),
+		}
+		require.NoError(t, store.CreateSession(ctx, sIdle))
+
+		list, err := store.ListUserSessions(ctx, userID, now.Add(-time.Hour))
 		require.NoError(t, err)
 		assert.Len(t, list, 2)
 
@@ -218,7 +230,7 @@ func TestMongoStore_LifecycleAndIndexes(t *testing.T) {
 		require.NoError(t, err)
 
 		// List now returns empty since all are revoked
-		listAfter, err := store.ListUserSessions(ctx, userID)
+		listAfter, err := store.ListUserSessions(ctx, userID, now.Add(-time.Hour))
 		require.NoError(t, err)
 		assert.Empty(t, listAfter)
 	})

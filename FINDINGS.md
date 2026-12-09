@@ -8,21 +8,25 @@ This document records the security findings identified during the OWASP ASVS 4.0
 
 | Finding ID | Vulnerability / Finding | Severity | Status | Confidence | Primary Files |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **SEC-24** | Unbounded Sessions, Unbounded `ListUserSessions` Load & Idle-Expired Listing | **MEDIUM** | `open` | 9/10 | `mongo_store.go`, `service.go` |
+| **SEC-24** | Unbounded Sessions, Unbounded `ListUserSessions` Load & Idle-Expired Listing | **MEDIUM** | `partially remediated` | 9/10 | `mongo_store.go`, `service.go` |
 | **SEC-25** | TOCTOU Race Between `SwitchWorkspace` and Bulk Session Revocation | **MEDIUM** | `open` | 8/10 | `service.go`, `mongo_store.go` |
 | **SEC-28** | Unenforced Session `validate` Tags | **LOW** | `open` | 9/10 | `models.go`, `mongo_store.go` |
 
 ### Detailed Open Findings
 
 #### SEC-24: Unbounded Per-User Sessions, Unbounded `ListUserSessions` Load & Idle-Expired Listing
-- **Status:** `open`
+- **Status:** `partially remediated`
 - **Severity:** Medium (CWE-770 / CWE-400 / CWE-613, OWASP ASVS V3.3) — Confidence: 9/10
 - **Location:** `mongo_store.go`, `service.go`
 - **Problem:**
   1. Neither `CreateSessionAndSetCookie` nor `MongoStore.CreateSession` bounds active sessions per user or limits `UserAgent`, `IPAddress`, `RoleIDs`, or `Metadata` sizes (in addition to missing rate limiting noted in `TODO.md`).
   2. `MongoStore.ListUserSessions` issues an unbounded `Find` and loads all results via `cursor.All`, enabling memory/CPU exhaustion for users with many sessions.
   3. `ListUserSessions` filters only `status == StatusActive` and `expires_at > now`, omitting the `last_activity_at` idle-timeout cutoff so idle-expired sessions continue to appear active.
-- **Recommended Fix:** Enforce a per-user active session cap and bound input field sizes in `CreateSessionAndSetCookie`, add a query limit/pagination to `ListUserSessions`, and filter `ListUserSessions` using `now - idleTimeout`.
+- **Remaining Recommended Fix:** Enforce a per-user active session cap and bound input field sizes in
+  `CreateSessionAndSetCookie`, and add a query limit/pagination to `ListUserSessions`.
+- **Partial Remediation:** `Service.ListUserSessions` passes `now - idleTimeout` to the store and rejects
+  state-invalid records defensively. `MongoStore.ListUserSessions` applies the cutoff to
+  `last_activity_at` in the MongoDB query.
 
 #### SEC-25: TOCTOU Race Between `SwitchWorkspace` and Bulk Session Revocation
 - **Status:** `open`
@@ -230,7 +234,7 @@ All remediated findings are covered by automated unit and integration tests in `
 | `TestUpdateSession_CASPreventsResurrection` | SEC-20 |
 | `TestRevokeSession_CAS_ReplayPrevention` | SEC-03 |
 | `TestRevokeUserSession_Scoped` | SEC-12 |
-| `TestListUserSessions_FiltersExpired` | SEC-13 |
+| `TestListUserSessions_FiltersExpiredAndIdle` | SEC-13, SEC-24 |
 | `TestKeyRotation_PreviousSecrets` | SEC-09 |
 | `TestAsymmetricSessions` | SEC-26 |
 | `TestMiddleware_RequireSession` | SEC-06, SEC-16 |
