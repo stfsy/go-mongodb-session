@@ -713,6 +713,49 @@ func TestMiddleware_RequireSession(t *testing.T) {
 		assert.Equal(t, "usr_valid", rec.Body.String())
 	})
 
+	t.Run("custom error handler receives authentication failure", func(t *testing.T) {
+		var handledStatus int
+		var handledErr error
+		mw := requireSessionMiddleware(t, svc, MiddlewareConfig{
+			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, status int, err error) {
+				handledStatus = status
+				handledErr = err
+				w.WriteHeader(status)
+			},
+		})(handler)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		mw.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusUnauthorized, handledStatus)
+		assert.ErrorIs(t, handledErr, ErrInvalidToken)
+		assert.ErrorIs(t, handledErr, http.ErrNoCookie)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+
+	t.Run("custom error handler receives workspace failure", func(t *testing.T) {
+		var handledStatus int
+		var handledErr error
+		mw := requireSessionMiddleware(t, svc, MiddlewareConfig{
+			RequireWorkspace: true,
+			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, status int, err error) {
+				handledStatus = status
+				handledErr = err
+				w.WriteHeader(status)
+			},
+		})(handler)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		req.AddCookie(cNoWs)
+		mw.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusForbidden, handledStatus)
+		assert.EqualError(t, handledErr, "session does not have an active workspace")
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+	})
+
 	t.Run("excluded exact path bypasses session validation", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/auth/callback", nil)
@@ -933,6 +976,29 @@ func TestValidateCookie_IdleTimeout(t *testing.T) {
 	r2.AddCookie(cookie)
 	_, err = svc.ValidateCookie(r2)
 	assert.ErrorIs(t, err, ErrSessionIdleTimeout)
+}
+
+func TestValidateCookie_ExpiredTokenPreservesCause(t *testing.T) {
+	svc, err := NewService(newMemoryStore(), testCookieManager(t), testConfig())
+	require.NoError(t, err)
+
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		SessionIDClaimKey: "ses_expired",
+		"iss":             "test-issuer",
+		"aud":             "test-audience",
+		"exp":             time.Now().UTC().Add(-time.Minute).Unix(),
+		"iat":             time.Now().UTC().Add(-2 * time.Minute).Unix(),
+	})
+	tokenString, err := token.SignedString([]byte(testSecret))
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "/api", nil)
+	req.AddCookie(&http.Cookie{Name: RecommendedCookieName, Value: tokenString})
+
+	_, err = svc.ValidateCookie(req)
+	assert.ErrorIs(t, err, ErrTokenExpired)
+	assert.ErrorIs(t, err, jwt.ErrTokenExpired)
+	assert.NotErrorIs(t, err, ErrInvalidToken)
 }
 
 func TestKeyRotation_PreviousSecrets(t *testing.T) {
