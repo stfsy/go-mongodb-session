@@ -9,13 +9,16 @@ type contextKey struct {
 var sessionContextKey = &contextKey{name: "auth_session"}
 
 func withSession(ctx context.Context, s *Session) context.Context {
-	return context.WithValue(ctx, sessionContextKey, s)
+	return context.WithValue(ctx, sessionContextKey, cloneSession(s))
 }
 
 // SessionFromContext extracts the Session from the context if present.
 func SessionFromContext(ctx context.Context) (*Session, bool) {
 	s, ok := ctx.Value(sessionContextKey).(*Session)
-	return s, ok && s != nil
+	if !ok || s == nil {
+		return nil, false
+	}
+	return cloneSession(s), true
 }
 
 // UserIDFromContext returns the authenticated user ID from context, or empty string if not authenticated.

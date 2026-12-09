@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,18 +95,18 @@ func (s *Service) CreateSessionAndSetCookie(w http.ResponseWriter, r *http.Reque
 		ID:             sessionID,
 		UserID:         strings.TrimSpace(input.UserID),
 		WorkspaceID:    strings.TrimSpace(input.WorkspaceID),
-		RoleIDs:        input.RoleIDs,
+		RoleIDs:        slices.Clone(input.RoleIDs),
 		Status:         StatusActive,
 		IPAddress:      strings.TrimSpace(input.IPAddress),
 		UserAgent:      strings.TrimSpace(input.UserAgent),
-		Metadata:       input.Metadata,
+		Metadata:       cloneMetadata(input.Metadata),
 		ExpiresAt:      expiresAt,
 		LastActivityAt: now,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
 
-	if err := s.store.CreateSession(r.Context(), sess); err != nil {
+	if err := s.store.CreateSession(r.Context(), cloneSession(sess)); err != nil {
 		return nil, fmt.Errorf("persist session: %w", err)
 	}
 
@@ -157,7 +158,7 @@ func (s *Service) ValidateCookie(r *http.Request) (*Session, error) {
 		return nil, err
 	}
 
-	return sess, nil
+	return cloneSession(sess), nil
 }
 
 func (s *Service) validateSessionState(sess *Session, now time.Time) error {
@@ -304,11 +305,11 @@ func (s *Service) SwitchWorkspace(w http.ResponseWriter, r *http.Request, input 
 		ID:             newSessionID,
 		UserID:         strings.TrimSpace(callerSess.UserID),
 		WorkspaceID:    targetWorkspaceID,
-		RoleIDs:        input.RoleIDs,
+		RoleIDs:        slices.Clone(input.RoleIDs),
 		Status:         StatusActive,
 		IPAddress:      strings.TrimSpace(ip),
 		UserAgent:      strings.TrimSpace(userAgent),
-		Metadata:       input.Metadata,
+		Metadata:       cloneMetadata(input.Metadata),
 		ExpiresAt:      expiresAt,
 		LastActivityAt: now,
 		CreatedAt:      now,
@@ -316,7 +317,7 @@ func (s *Service) SwitchWorkspace(w http.ResponseWriter, r *http.Request, input 
 	}
 
 	// 2. Persist rotated session and issue fresh cookie with aligned remaining lifetime
-	if err := s.store.CreateSession(r.Context(), newSess); err != nil {
+	if err := s.store.CreateSession(r.Context(), cloneSession(newSess)); err != nil {
 		return nil, fmt.Errorf("create rotated session: %w", err)
 	}
 	claims := map[string]string{
@@ -369,7 +370,6 @@ func (s *Service) touchSessionIfNeeded(ctx context.Context, sess *Session) error
 		if err := s.store.TouchSession(ctx, sess.ID, now); err != nil {
 			return fmt.Errorf("touch session %q: %w", sess.ID, err)
 		}
-		sess.LastActivityAt = now
 	}
 	return nil
 }
@@ -384,7 +384,7 @@ func (s *Service) ListUserSessions(ctx context.Context, userID string) ([]*Sessi
 	if err != nil {
 		return nil, fmt.Errorf("list sessions for user %q: %w", userID, err)
 	}
-	return sessions, nil
+	return cloneSessions(sessions), nil
 }
 
 // GetSession retrieves a single session by its unique ID.
@@ -397,5 +397,13 @@ func (s *Service) GetSession(ctx context.Context, sessionID string) (*Session, e
 	if err != nil {
 		return nil, fmt.Errorf("get session %q: %w", sessionID, err)
 	}
-	return sess, nil
+	return cloneSession(sess), nil
+}
+
+func cloneSessions(sessions []*Session) []*Session {
+	cloned := make([]*Session, len(sessions))
+	for i, session := range sessions {
+		cloned[i] = cloneSession(session)
+	}
+	return cloned
 }

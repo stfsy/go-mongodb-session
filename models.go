@@ -1,6 +1,9 @@
 package session
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Status represents the lifecycle state of a session.
 type Status string
@@ -27,6 +30,54 @@ type Session struct {
 	LastActivityAt time.Time      `bson:"last_activity_at"         json:"last_activity_at"`
 	CreatedAt      time.Time      `bson:"created_at"                json:"created_at"`
 	UpdatedAt      time.Time      `bson:"updated_at"                json:"updated_at"`
+}
+
+func cloneSession(session *Session) *Session {
+	if session == nil {
+		return nil
+	}
+	cloned := *session
+	cloned.RoleIDs = slices.Clone(session.RoleIDs)
+	cloned.Metadata = cloneMetadata(session.Metadata)
+	if session.RevokedAt != nil {
+		revokedAt := *session.RevokedAt
+		cloned.RevokedAt = &revokedAt
+	}
+	return &cloned
+}
+
+func cloneMetadata(metadata map[string]any) map[string]any {
+	if metadata == nil {
+		return nil
+	}
+	cloned := make(map[string]any, len(metadata))
+	for key, value := range metadata {
+		cloned[key] = cloneMetadataValue(value)
+	}
+	return cloned
+}
+
+func cloneMetadataValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return cloneMetadata(typed)
+	case []any:
+		cloned := make([]any, len(typed))
+		for i := range typed {
+			cloned[i] = cloneMetadataValue(typed[i])
+		}
+		return cloned
+	case []string:
+		return slices.Clone(typed)
+	case map[string]string:
+		cloned := make(map[string]string, len(typed))
+		for key, item := range typed {
+			cloned[key] = item
+		}
+		return cloned
+	default:
+		return value
+	}
 }
 
 // IsActive returns true if the session is active, unrevoked, and unexpired.

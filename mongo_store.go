@@ -9,6 +9,7 @@ import (
 	"time"
 
 	mq "github.com/stfsy/go-mongodb-queries"
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -110,7 +111,11 @@ func (s *MongoStore) CreateSession(ctx context.Context, session *Session) error 
 	if session == nil {
 		return errors.New("create session: session must not be nil")
 	}
-	_, err := s.sessions.InsertOne(ctx, session)
+	if err := validateMetadata(session.Metadata); err != nil {
+		return fmt.Errorf("create session: %w", err)
+	}
+	storedSession := cloneSession(session)
+	_, err := s.sessions.InsertOne(ctx, storedSession)
 	if err != nil {
 		if mongo.IsDuplicateKeyError(err) {
 			return ErrDuplicateKey
@@ -132,28 +137,32 @@ func (s *MongoStore) UpdateSession(ctx context.Context, session *Session) error 
 	if session.Status != StatusActive || session.RevokedAt != nil {
 		return fmt.Errorf("%w: only active sessions may be updated", ErrSessionInactive)
 	}
-	session.UpdatedAt = time.Now().UTC()
+	if err := validateMetadata(session.Metadata); err != nil {
+		return fmt.Errorf("update session: %w", err)
+	}
+	updatedSession := cloneSession(session)
+	updatedSession.UpdatedAt = time.Now().UTC()
 	filter, err := mq.And(
-		mq.Eq("_id", session.ID),
+		mq.Eq("_id", updatedSession.ID),
 		mq.Eq("status", StatusActive),
 	).Build()
 	if err != nil {
 		return fmt.Errorf("build update session filter: %w", err)
 	}
-	updateBuilder := mq.NewUpdate().SetDocumentStruct(session)
-	if session.WorkspaceID == "" {
+	updateBuilder := mq.NewUpdate().SetDocumentStruct(updatedSession)
+	if updatedSession.WorkspaceID == "" {
 		updateBuilder.Unset("workspace_id")
 	}
-	if len(session.RoleIDs) == 0 {
+	if len(updatedSession.RoleIDs) == 0 {
 		updateBuilder.Unset("role_ids")
 	}
-	if session.IPAddress == "" {
+	if len(updatedSession.IPAddress) == 0 {
 		updateBuilder.Unset("ip_address")
 	}
-	if session.UserAgent == "" {
+	if len(updatedSession.UserAgent) == 0 {
 		updateBuilder.Unset("user_agent")
 	}
-	if len(session.Metadata) == 0 {
+	if len(updatedSession.Metadata) == 0 {
 		updateBuilder.Unset("metadata")
 	}
 	updateBuilder.Unset("revoked_at")
@@ -165,10 +174,10 @@ func (s *MongoStore) UpdateSession(ctx context.Context, session *Session) error 
 
 	res, err := s.sessions.UpdateOne(ctx, filter, update)
 	if err != nil {
-		return fmt.Errorf("update session %q: %w", session.ID, err)
+		return fmt.Errorf("update session %q: %w", updatedSession.ID, err)
 	}
 	if res.MatchedCount == 0 {
-		lookupFilter, err := mq.Eq("_id", session.ID).Build()
+		lookupFilter, err := mq.Eq("_id", updatedSession.ID).Build()
 		if err != nil {
 			return fmt.Errorf("build check session filter: %w", err)
 		}
@@ -178,9 +187,76 @@ func (s *MongoStore) UpdateSession(ctx context.Context, session *Session) error 
 			if errors.Is(err, mongo.ErrNoDocuments) {
 				return ErrSessionNotFound
 			}
-			return fmt.Errorf("check session %q: %w", session.ID, err)
+			return fmt.Errorf("check session %q: %w", updatedSession.ID, err)
 		}
 		return ErrSessionInactive
+	}
+	return nil
+}
+
+func validateMetadata(metadata map[string]any) error {
+	if len(metadata) == 0 {
+		return nil
+	}
+	encoded, err := bson.Marshal(metadata)
+	if err != nil {
+		return fmt.Errorf("encode metadata for validation: %w", err)
+	}
+	if err := validateBSONDocumentKeys(bson.Raw(encoded), "metadata"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateBSONDocumentKeys(document bson.Raw, path string) error {
+	elements, err := document.Elements()
+	if err != nil {
+		return fmt.Errorf("inspect BSON metadata document at %s: %w", path, err)
+	}
+	for _, element := range elements {
+		key, err := element.KeyErr()
+		if err != nil {
+			return fmt.Errorf("inspect BSON metadata key at %s: %w", path, err)
+		}
+		elementPath := path + "." + key
+		if strings.HasPrefix(key, "$") || strings.Contains(key, ".") {
+			return fmt.Errorf("metadata key %q at %s must not start with '$' or contain '.'", key, path)
+		}
+		value, err := element.ValueErr()
+		if err != nil {
+			return fmt.Errorf("inspect BSON metadata value at %s: %w", elementPath, err)
+		}
+		switch {
+		case value.Type == bson.TypeEmbeddedDocument:
+			if err := validateBSONDocumentKeys(value.Document(), elementPath); err != nil {
+				return err
+			}
+		case value.Type == bson.TypeArray:
+			if err := validateBSONArrayKeys(value.Array(), elementPath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateBSONArrayKeys(array bson.RawArray, path string) error {
+	values, err := array.Values()
+	if err != nil {
+		return fmt.Errorf("inspect BSON metadata array at %s: %w", path, err)
+	}
+	for index, value := range values {
+		elementPath := fmt.Sprintf("%s[%d]", path, index)
+		switch {
+		case value.Type == bson.TypeEmbeddedDocument:
+			if err := validateBSONDocumentKeys(value.Document(), elementPath); err != nil {
+				return err
+			}
+		case value.Type == bson.TypeArray:
+			if err := validateBSONArrayKeys(value.Array(), elementPath); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

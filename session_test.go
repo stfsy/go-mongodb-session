@@ -378,6 +378,36 @@ func TestCreateSessionAndSetCookie_And_ZeroPII(t *testing.T) {
 	})
 }
 
+func TestCreateSessionClonesRoleIDsAndMetadata(t *testing.T) {
+	store := newMemoryStore()
+	svc, err := NewService(store, testCookieManager(t), testConfig())
+	require.NoError(t, err)
+
+	roleIDs := []string{"role_original"}
+	metadata := map[string]any{
+		"preferences": map[string]any{"theme": "dark"},
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+
+	created, err := svc.CreateSessionAndSetCookie(w, req, CreateSessionInput{
+		UserID:   "usr_clone",
+		RoleIDs:  roleIDs,
+		Metadata: metadata,
+	})
+	require.NoError(t, err)
+
+	roleIDs[0] = "role_mutated_input"
+	metadata["preferences"].(map[string]any)["theme"] = "light"
+	created.RoleIDs[0] = "role_mutated_result"
+	created.Metadata["preferences"].(map[string]any)["theme"] = "system"
+
+	stored, err := svc.GetSession(context.Background(), created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"role_original"}, stored.RoleIDs)
+	assert.Equal(t, "dark", stored.Metadata["preferences"].(map[string]any)["theme"])
+}
+
 func TestValidateCookie_LifecycleAndRevocation(t *testing.T) {
 	store := newMemoryStore()
 	svc, err := NewService(store, testCookieManager(t), testConfig())
@@ -819,9 +849,15 @@ func TestContextHelpers(t *testing.T) {
 		UserID:      "usr_abc",
 		WorkspaceID: "ws_xyz",
 		RoleIDs:     []string{"role_custom_1", "role_custom_2"},
+		Metadata: map[string]any{
+			"preferences": map[string]any{"theme": "dark"},
+		},
 	}
 
 	ctxWith := withSession(ctx, s)
+	s.RoleIDs[0] = "role_mutated_original"
+	s.Metadata["preferences"].(map[string]any)["theme"] = "light"
+
 	extracted, ok := SessionFromContext(ctxWith)
 	assert.True(t, ok)
 	assert.Equal(t, "ses_123", extracted.ID)
@@ -831,6 +867,68 @@ func TestContextHelpers(t *testing.T) {
 	assert.True(t, HasRoleIDInContext(ctxWith, "role_custom_1"))
 	assert.True(t, HasRoleIDInContext(ctxWith, "role_custom_2"))
 	assert.False(t, HasRoleIDInContext(ctxWith, "role_other"))
+
+	extracted.RoleIDs[0] = "role_mutated_copy"
+	extracted.Metadata["preferences"].(map[string]any)["theme"] = "system"
+	roleIDs := RoleIDsFromContext(ctxWith)
+	roleIDs[0] = "role_mutated_helper"
+
+	extractedAgain, ok := SessionFromContext(ctxWith)
+	require.True(t, ok)
+	assert.Equal(t, []string{"role_custom_1", "role_custom_2"}, extractedAgain.RoleIDs)
+	assert.Equal(t, "dark", extractedAgain.Metadata["preferences"].(map[string]any)["theme"])
+	assert.Equal(t, []string{"role_custom_1", "role_custom_2"}, RoleIDsFromContext(ctxWith))
+}
+
+func TestValidateMetadataRejectsUnsafeBSONKeys(t *testing.T) {
+	tests := []struct {
+		name     string
+		metadata map[string]any
+	}{
+		{
+			name:     "top-level dollar key",
+			metadata: map[string]any{"$set": "value"},
+		},
+		{
+			name:     "top-level dotted key",
+			metadata: map[string]any{"profile.name": "value"},
+		},
+		{
+			name: "nested dollar key",
+			metadata: map[string]any{
+				"profile": map[string]any{"$set": "value"},
+			},
+		},
+		{
+			name: "dotted key in array document",
+			metadata: map[string]any{
+				"items": []any{map[string]any{"item.id": "value"}},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateMetadata(test.metadata)
+			assert.Error(t, err)
+			assert.ErrorContains(t, err, "must not start with '$' or contain '.'")
+		})
+	}
+
+	assert.NoError(t, validateMetadata(map[string]any{
+		"profile": map[string]any{
+			"name":  "test",
+			"items": []any{"one", map[string]any{"enabled": true}},
+		},
+	}))
+}
+
+func TestMongoStoreCreateRejectsUnsafeMetadataBeforeInsert(t *testing.T) {
+	store := &MongoStore{}
+	err := store.CreateSession(context.Background(), &Session{
+		Metadata: map[string]any{"nested": map[string]any{"$where": "value"}},
+	})
+	assert.ErrorContains(t, err, "metadata key")
 }
 
 func TestMiddleware_RejectsUnsafeExcludedPaths(t *testing.T) {
@@ -996,9 +1094,9 @@ func TestValidateCookie_ExpiredTokenPreservesCause(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: RecommendedCookieName, Value: tokenString})
 
 	_, err = svc.ValidateCookie(req)
-	assert.ErrorIs(t, err, ErrTokenExpired)
+	assert.ErrorIs(t, err, ErrInvalidToken)
 	assert.ErrorIs(t, err, jwt.ErrTokenExpired)
-	assert.NotErrorIs(t, err, ErrInvalidToken)
+	assert.NotErrorIs(t, err, ErrTokenExpired)
 }
 
 func TestKeyRotation_PreviousSecrets(t *testing.T) {
@@ -1414,6 +1512,30 @@ func TestValidateCookie_RejectsEmptyLastActivityAt(t *testing.T) {
 		Status: StatusActive,
 	})
 	assert.ErrorIs(t, err, ErrSessionInactive)
+}
+
+func TestTouchSessionIfNeededDoesNotMutateSessionSnapshot(t *testing.T) {
+	store := newMemoryStore()
+	cfg := testConfig()
+	cfg.IdleTimeout = 10 * time.Minute
+	svc, err := NewService(store, testCookieManager(t), cfg)
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	lastActivity := now.Add(-4 * time.Minute)
+	session := &Session{
+		ID:             "ses_touch_snapshot",
+		UserID:         "usr_touch_snapshot",
+		Status:         StatusActive,
+		ExpiresAt:      now.Add(time.Hour),
+		LastActivityAt: lastActivity,
+	}
+	require.NoError(t, store.CreateSession(context.Background(), session))
+
+	err = svc.touchSessionIfNeeded(context.Background(), session)
+	require.NoError(t, err)
+	assert.True(t, session.LastActivityAt.Equal(lastActivity))
+	assert.True(t, store.sessions[session.ID].LastActivityAt.After(lastActivity))
 }
 
 func TestUpdateSession_CASPreventsResurrection(t *testing.T) {

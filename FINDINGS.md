@@ -10,7 +10,7 @@ This document records the security findings identified during the OWASP ASVS 4.0
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **SEC-24** | Unbounded Sessions, Unbounded `ListUserSessions` Load & Idle-Expired Listing | **MEDIUM** | `open` | 9/10 | `mongo_store.go`, `service.go` |
 | **SEC-25** | TOCTOU Race Between `SwitchWorkspace` and Bulk Session Revocation | **MEDIUM** | `open` | 8/10 | `service.go`, `mongo_store.go` |
-| **SEC-28** | Orphaned Session on Cookie Error, Unenforced `validate` Tags & Data Race/Aliasing | **LOW** | `open` | 9/10 | `service.go`, `models.go`, `context.go`, `mongo_store.go` |
+| **SEC-28** | Unenforced Session `validate` Tags | **LOW** | `open` | 9/10 | `models.go`, `mongo_store.go` |
 
 ### Detailed Open Findings
 
@@ -31,14 +31,14 @@ This document records the security findings identified during the OWASP ASVS 4.0
 - **Problem:** `SwitchWorkspace` revokes the old session and creates a new session in separate database calls. A concurrent `RevokeAllUserSessions` or `RevokeAllWorkspaceSessions` executing between those two calls updates only already-persisted documents and misses the newly inserted session, allowing a session to survive global user/workspace revocation.
 - **Recommended Fix:** Maintain a per-user/per-workspace `invalidated_before` timestamp or session generation counter checked during `ValidateCookie` and `SwitchWorkspace`, or wrap rotation and revocation checks in a MongoDB transaction.
 
-#### SEC-28: Orphaned DB Session on Cookie Error, Unenforced `validate` Tags & In-Memory Data Race / Aliasing
+#### SEC-28: Unenforced Session `validate` Tags
 - **Status:** `open`
 - **Severity:** Low (CWE-362 / CWE-20 / CWE-459) — Confidence: 9/10
-- **Location:** `service.go`, `models.go`, `context.go`, `mongo_store.go`
+- **Location:** `models.go`, `mongo_store.go`
 - **Problem:**
-  1. `models.go` declares `validate:"..."` struct tags, but no validator runs in `MongoStore.CreateSession` (which also inserts `Metadata` directly via `InsertOne` without `$`/`.` key validation).
-  2. `touchSessionIfNeeded` mutates `sess.LastActivityAt = now` directly on `*Session` without synchronization (potential data race if concurrent goroutines read `SessionFromContext`), and `RoleIDs` is stored/returned without `slices.Clone`, allowing callers to mutate role slices in place.
-- **Recommended Fix:** Validate required fields and `Metadata` keys in `CreateSession` / `MongoStore.CreateSession`, clone `RoleIDs` and `Metadata` on creation and context access, and avoid unsynchronized mutation of `*Session` shared via context.
+  `models.go` declares `validate:"..."` struct tags, but no validator runs in `MongoStore.CreateSession`.
+- **Completed partially:** `RoleIDs` and `Metadata` are cloned at service/store/context boundaries, middleware no longer mutates shared session snapshots, and MongoDB metadata keys are validated recursively before insertion or update.
+- **Recommended Fix:** Validate the remaining required fields and tagged enum/status constraints in `MongoStore.CreateSession`.
 
 ---
 
