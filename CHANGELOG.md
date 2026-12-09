@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/stfsy/go-mongodb-session/compare/v1.0.0...v1.1.0) (2026-12-09)
+
+
+### Features
+
+* filter timed out sessions ([9804257](https://github.com/stfsy/go-mongodb-session/commit/98042570c5a78de398f29c449ca80e39b3b001c0))
+
 ## [1.0.0](https://github.com/stfsy/go-mongodb-session/compare/v0.1.0...v1.0.0) (2026-12-09)
 
 
