@@ -226,12 +226,12 @@ func validateBSONDocumentKeys(document bson.Raw, path string) error {
 		if err != nil {
 			return fmt.Errorf("inspect BSON metadata value at %s: %w", elementPath, err)
 		}
-		switch {
-		case value.Type == bson.TypeEmbeddedDocument:
+		switch value.Type {
+		case bson.TypeEmbeddedDocument:
 			if err := validateBSONDocumentKeys(value.Document(), elementPath); err != nil {
 				return err
 			}
-		case value.Type == bson.TypeArray:
+		case bson.TypeArray:
 			if err := validateBSONArrayKeys(value.Array(), elementPath); err != nil {
 				return err
 			}
@@ -247,12 +247,12 @@ func validateBSONArrayKeys(array bson.RawArray, path string) error {
 	}
 	for index, value := range values {
 		elementPath := fmt.Sprintf("%s[%d]", path, index)
-		switch {
-		case value.Type == bson.TypeEmbeddedDocument:
+		switch value.Type {
+		case bson.TypeEmbeddedDocument:
 			if err := validateBSONDocumentKeys(value.Document(), elementPath); err != nil {
 				return err
 			}
-		case value.Type == bson.TypeArray:
+		case bson.TypeArray:
 			if err := validateBSONArrayKeys(value.Array(), elementPath); err != nil {
 				return err
 			}
