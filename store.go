@@ -26,9 +26,6 @@ type Store interface {
 	// CreateSession stores a new session record.
 	CreateSession(ctx context.Context, session *Session) error
 
-	// UpdateSession updates an existing session record.
-	UpdateSession(ctx context.Context, session *Session) error
-
 	// RevokeSession revokes a single session by marking its status as revoked and setting revoked_at.
 	RevokeSession(ctx context.Context, id string, revokedAt time.Time) error
 
@@ -46,7 +43,4 @@ type Store interface {
 
 	// TouchSession updates the last activity timestamp for a session.
 	TouchSession(ctx context.Context, id string, lastActivityAt time.Time) error
-
-	// DeleteExpiredSessions cleans up sessions whose expiration timestamp is prior to the cutoff.
-	DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error)
 }
