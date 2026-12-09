@@ -16,8 +16,9 @@ import (
 // Path: "/", and Domain: "" to prevent subdomain cookie-shadowing attacks.
 const RecommendedCookieName = "app_session"
 
-// ErrorResponse defines standard RFC-compatible error structure for middleware rejections.
-type ErrorResponse struct {
+var errWorkspaceRequired = errors.New("session does not have an active workspace")
+
+type errorResponse struct {
 	Status int    `json:"status"`
 	Title  string `json:"title"`
 	Detail string `json:"detail,omitempty"`
@@ -30,6 +31,9 @@ type MiddlewareConfig struct {
 	// ExcludedPaths lists public paths that bypass session validation. Entries match
 	// exactly unless they end in "/*", in which case the path and its subtree match.
 	ExcludedPaths []string
+	// ErrorHandler writes session middleware rejection responses. When nil, the
+	// middleware uses its RFC-style JSON response format.
+	ErrorHandler func(http.ResponseWriter, *http.Request, int, error)
 }
 
 // RequireSession returns an HTTP middleware enforcing that requests carry a valid,
@@ -71,12 +75,18 @@ func (s *Service) RequireSession(cfg ...MiddlewareConfig) (func(http.Handler) ht
 					}
 				}
 
-				writeJSONError(w, http.StatusUnauthorized, "Unauthorized", sanitizeSessionError(err))
+				handleSessionError(config.ErrorHandler, w, r, http.StatusUnauthorized, err)
 				return
 			}
 
 			if config.RequireWorkspace && sess.WorkspaceID == "" {
-				writeJSONError(w, http.StatusForbidden, "Forbidden", "session does not have an active workspace")
+				handleSessionError(
+					config.ErrorHandler,
+					w,
+					r,
+					http.StatusForbidden,
+					errWorkspaceRequired,
+				)
 				return
 			}
 
@@ -91,7 +101,7 @@ func (s *Service) RequireSession(cfg ...MiddlewareConfig) (func(http.Handler) ht
 					if clearErr != nil {
 						slog.ErrorContext(r.Context(), "clear invalid session cookie failed", "err", clearErr)
 					}
-					writeJSONError(w, http.StatusUnauthorized, "Unauthorized", sanitizeSessionError(err))
+					handleSessionError(config.ErrorHandler, w, r, http.StatusUnauthorized, err)
 					return
 				}
 			}
@@ -200,6 +210,12 @@ func isTerminalSessionError(err error) bool {
 }
 
 func sanitizeSessionError(err error) string {
+	if errors.Is(err, errWorkspaceRequired) {
+		return errWorkspaceRequired.Error()
+	}
+	if errors.Is(err, ErrTokenExpired) {
+		return "session token has expired"
+	}
 	if errors.Is(err, ErrInvalidToken) {
 		return "invalid or malformed session token"
 	}
@@ -218,15 +234,27 @@ func sanitizeSessionError(err error) string {
 	return "invalid or expired session"
 }
 
-func writeJSONError(w http.ResponseWriter, status int, title, detail string) {
+func handleSessionError(
+	handler func(http.ResponseWriter, *http.Request, int, error),
+	w http.ResponseWriter,
+	r *http.Request,
+	status int,
+	err error,
+) {
+	if handler != nil {
+		handler(w, r, status, err)
+		return
+	}
+
+	title := http.StatusText(status)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	err := json.NewEncoder(w).Encode(ErrorResponse{
+	encodeErr := json.NewEncoder(w).Encode(errorResponse{
 		Status: status,
 		Title:  title,
-		Detail: detail,
+		Detail: sanitizeSessionError(err),
 	})
-	if err != nil {
-		slog.Error("write session error response failed", "err", err)
+	if encodeErr != nil {
+		slog.ErrorContext(r.Context(), "write session error response failed", "err", encodeErr)
 	}
 }
