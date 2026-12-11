@@ -1,6 +1,7 @@
 package session
 
 import (
+	"maps"
 	"slices"
 	"time"
 )
@@ -24,7 +25,7 @@ type Session struct {
 	Status         Status         `bson:"status"                    json:"status"                    validate:"required,oneof=active revoked expired"`
 	IPAddress      string         `bson:"ip_address,omitempty"      json:"ip_address,omitempty"`
 	UserAgent      string         `bson:"user_agent,omitempty"      json:"user_agent,omitempty"`
-	Metadata       map[string]any `bson:"metadata,omitempty"        json:"metadata,omitempty"`
+	Metadata       map[string]string `bson:"metadata,omitempty"        json:"metadata,omitempty"`
 	ExpiresAt      time.Time      `bson:"expires_at"                json:"expires_at"                validate:"required"`
 	RevokedAt      *time.Time     `bson:"revoked_at,omitempty"      json:"revoked_at,omitempty"`
 	LastActivityAt time.Time      `bson:"last_activity_at"         json:"last_activity_at"`
@@ -38,46 +39,12 @@ func cloneSession(session *Session) *Session {
 	}
 	cloned := *session
 	cloned.RoleIDs = slices.Clone(session.RoleIDs)
-	cloned.Metadata = cloneMetadata(session.Metadata)
+	cloned.Metadata = maps.Clone(session.Metadata)
 	if session.RevokedAt != nil {
 		revokedAt := *session.RevokedAt
 		cloned.RevokedAt = &revokedAt
 	}
 	return &cloned
-}
-
-func cloneMetadata(metadata map[string]any) map[string]any {
-	if metadata == nil {
-		return nil
-	}
-	cloned := make(map[string]any, len(metadata))
-	for key, value := range metadata {
-		cloned[key] = cloneMetadataValue(value)
-	}
-	return cloned
-}
-
-func cloneMetadataValue(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		return cloneMetadata(typed)
-	case []any:
-		cloned := make([]any, len(typed))
-		for i := range typed {
-			cloned[i] = cloneMetadataValue(typed[i])
-		}
-		return cloned
-	case []string:
-		return slices.Clone(typed)
-	case map[string]string:
-		cloned := make(map[string]string, len(typed))
-		for key, item := range typed {
-			cloned[key] = item
-		}
-		return cloned
-	default:
-		return value
-	}
 }
 
 // IsActive returns true if the session is active, unrevoked, and unexpired.
@@ -114,12 +81,12 @@ type CreateSessionInput struct {
 	RoleIDs     []string       // Optional: role IDs within the active workspace
 	IPAddress   string         // Optional: client IP address
 	UserAgent   string         // Optional: client User-Agent
-	Metadata    map[string]any // Optional: application-specific session metadata
+	Metadata    map[string]string // Optional: application-specific session metadata
 }
 
 // SwitchWorkspaceInput provides the target workspace state for a session rotation.
 type SwitchWorkspaceInput struct {
-	WorkspaceID string         // Required: target workspace ID (ws_...)
-	RoleIDs     []string       // Optional: role IDs within the target workspace
-	Metadata    map[string]any // Optional: metadata scoped to the target workspace
+	WorkspaceID string            // Required: target workspace ID (ws_...)
+	RoleIDs     []string          // Optional: role IDs within the target workspace
+	Metadata    map[string]string // Optional: metadata scoped to the target workspace
 }

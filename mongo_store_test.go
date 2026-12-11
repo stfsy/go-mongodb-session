@@ -78,7 +78,7 @@ func TestMongoStore_LifecycleAndIndexes(t *testing.T) {
 			Status:         StatusActive,
 			IPAddress:      "127.0.0.1",
 			UserAgent:      "IntegrationTest/1.0",
-			Metadata:       map[string]any{"device": "macbook"},
+			Metadata:       map[string]string{"device": "macbook"},
 			ExpiresAt:      expiresAt,
 			LastActivityAt: now,
 			CreatedAt:      now,

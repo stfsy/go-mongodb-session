@@ -9,7 +9,6 @@ import (
 	"time"
 
 	mq "github.com/stfsy/go-mongodb-queries"
-	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -111,7 +110,7 @@ func (s *MongoStore) CreateSession(ctx context.Context, session *Session) error 
 	if session == nil {
 		return errors.New("create session: session must not be nil")
 	}
-	if err := validateMetadata(session.Metadata); err != nil {
+	if err := mq.ValidateStringMap(session.Metadata); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
 	storedSession := cloneSession(session)
@@ -137,7 +136,7 @@ func (s *MongoStore) UpdateSession(ctx context.Context, session *Session) error 
 	if session.Status != StatusActive || session.RevokedAt != nil {
 		return fmt.Errorf("%w: only active sessions may be updated", ErrSessionInactive)
 	}
-	if err := validateMetadata(session.Metadata); err != nil {
+	if err := mq.ValidateStringMap(session.Metadata); err != nil {
 		return fmt.Errorf("update session: %w", err)
 	}
 	updatedSession := cloneSession(session)
@@ -190,73 +189,6 @@ func (s *MongoStore) UpdateSession(ctx context.Context, session *Session) error 
 			return fmt.Errorf("check session %q: %w", updatedSession.ID, err)
 		}
 		return ErrSessionInactive
-	}
-	return nil
-}
-
-func validateMetadata(metadata map[string]any) error {
-	if len(metadata) == 0 {
-		return nil
-	}
-	encoded, err := bson.Marshal(metadata)
-	if err != nil {
-		return fmt.Errorf("encode metadata for validation: %w", err)
-	}
-	if err := validateBSONDocumentKeys(bson.Raw(encoded), "metadata"); err != nil {
-		return err
-	}
-	return nil
-}
-
-func validateBSONDocumentKeys(document bson.Raw, path string) error {
-	elements, err := document.Elements()
-	if err != nil {
-		return fmt.Errorf("inspect BSON metadata document at %s: %w", path, err)
-	}
-	for _, element := range elements {
-		key, err := element.KeyErr()
-		if err != nil {
-			return fmt.Errorf("inspect BSON metadata key at %s: %w", path, err)
-		}
-		elementPath := path + "." + key
-		if strings.HasPrefix(key, "$") || strings.Contains(key, ".") {
-			return fmt.Errorf("metadata key %q at %s must not start with '$' or contain '.'", key, path)
-		}
-		value, err := element.ValueErr()
-		if err != nil {
-			return fmt.Errorf("inspect BSON metadata value at %s: %w", elementPath, err)
-		}
-		switch value.Type {
-		case bson.TypeEmbeddedDocument:
-			if err := validateBSONDocumentKeys(value.Document(), elementPath); err != nil {
-				return err
-			}
-		case bson.TypeArray:
-			if err := validateBSONArrayKeys(value.Array(), elementPath); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func validateBSONArrayKeys(array bson.RawArray, path string) error {
-	values, err := array.Values()
-	if err != nil {
-		return fmt.Errorf("inspect BSON metadata array at %s: %w", path, err)
-	}
-	for index, value := range values {
-		elementPath := fmt.Sprintf("%s[%d]", path, index)
-		switch value.Type {
-		case bson.TypeEmbeddedDocument:
-			if err := validateBSONDocumentKeys(value.Document(), elementPath); err != nil {
-				return err
-			}
-		case bson.TypeArray:
-			if err := validateBSONArrayKeys(value.Array(), elementPath); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }

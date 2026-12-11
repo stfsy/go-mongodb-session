@@ -19,6 +19,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	jwtcookie "github.com/stfsy/go-jwt-cookie"
+	mq "github.com/stfsy/go-mongodb-queries"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -303,7 +304,7 @@ func TestCreateSessionAndSetCookie_And_ZeroPII(t *testing.T) {
 			RoleIDs:     []string{"role_primary", "role_secondary"},
 			IPAddress:   "192.168.1.1",
 			UserAgent:   "Mozilla/5.0",
-			Metadata:    map[string]any{"plan": "pro"},
+			Metadata:    map[string]string{"plan": "pro"},
 		})
 		require.NoError(t, err)
 		require.NotNil(t, sess)
@@ -387,9 +388,7 @@ func TestCreateSessionClonesRoleIDsAndMetadata(t *testing.T) {
 	require.NoError(t, err)
 
 	roleIDs := []string{"role_original"}
-	metadata := map[string]any{
-		"preferences": map[string]any{"theme": "dark"},
-	}
+	metadata := map[string]string{"theme": "dark"}
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
 
@@ -401,14 +400,14 @@ func TestCreateSessionClonesRoleIDsAndMetadata(t *testing.T) {
 	require.NoError(t, err)
 
 	roleIDs[0] = "role_mutated_input"
-	metadata["preferences"].(map[string]any)["theme"] = "light"
+	metadata["theme"] = "light"
 	created.RoleIDs[0] = "role_mutated_result"
-	created.Metadata["preferences"].(map[string]any)["theme"] = "system"
+	created.Metadata["theme"] = "system"
 
 	stored, err := svc.GetSession(context.Background(), created.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"role_original"}, stored.RoleIDs)
-	assert.Equal(t, "dark", stored.Metadata["preferences"].(map[string]any)["theme"])
+	assert.Equal(t, "dark", stored.Metadata["theme"])
 }
 
 func TestValidateCookie_LifecycleAndRevocation(t *testing.T) {
@@ -852,14 +851,12 @@ func TestContextHelpers(t *testing.T) {
 		UserID:      "usr_abc",
 		WorkspaceID: "ws_xyz",
 		RoleIDs:     []string{"role_custom_1", "role_custom_2"},
-		Metadata: map[string]any{
-			"preferences": map[string]any{"theme": "dark"},
-		},
+		Metadata:    map[string]string{"theme": "dark"},
 	}
 
 	ctxWith := withSession(ctx, s)
 	s.RoleIDs[0] = "role_mutated_original"
-	s.Metadata["preferences"].(map[string]any)["theme"] = "light"
+	s.Metadata["theme"] = "light"
 
 	extracted, ok := SessionFromContext(ctxWith)
 	assert.True(t, ok)
@@ -872,66 +869,61 @@ func TestContextHelpers(t *testing.T) {
 	assert.False(t, HasRoleIDInContext(ctxWith, "role_other"))
 
 	extracted.RoleIDs[0] = "role_mutated_copy"
-	extracted.Metadata["preferences"].(map[string]any)["theme"] = "system"
+	extracted.Metadata["theme"] = "system"
 	roleIDs := RoleIDsFromContext(ctxWith)
 	roleIDs[0] = "role_mutated_helper"
 
 	extractedAgain, ok := SessionFromContext(ctxWith)
 	require.True(t, ok)
 	assert.Equal(t, []string{"role_custom_1", "role_custom_2"}, extractedAgain.RoleIDs)
-	assert.Equal(t, "dark", extractedAgain.Metadata["preferences"].(map[string]any)["theme"])
+	assert.Equal(t, "dark", extractedAgain.Metadata["theme"])
 	assert.Equal(t, []string{"role_custom_1", "role_custom_2"}, RoleIDsFromContext(ctxWith))
 }
 
-func TestValidateMetadataRejectsUnsafeBSONKeys(t *testing.T) {
+func TestMongoStoreRejectsUnsafeMetadataBeforeWrite(t *testing.T) {
+	store := &MongoStore{}
 	tests := []struct {
 		name     string
-		metadata map[string]any
+		metadata map[string]string
+		wantErr  error
 	}{
 		{
-			name:     "top-level dollar key",
-			metadata: map[string]any{"$set": "value"},
+			name:     "dollar key",
+			metadata: map[string]string{"$set": "value"},
+			wantErr:  mq.ErrInvalidFieldName,
 		},
 		{
-			name:     "top-level dotted key",
-			metadata: map[string]any{"profile.name": "value"},
+			name:     "dotted key",
+			metadata: map[string]string{"profile.name": "value"},
+			wantErr:  mq.ErrInvalidFieldName,
 		},
 		{
-			name: "nested dollar key",
-			metadata: map[string]any{
-				"profile": map[string]any{"$set": "value"},
-			},
+			name:     "empty key",
+			metadata: map[string]string{"": "value"},
+			wantErr:  mq.ErrInvalidFieldName,
 		},
 		{
-			name: "dotted key in array document",
-			metadata: map[string]any{
-				"items": []any{map[string]any{"item.id": "value"}},
-			},
+			name:     "invalid UTF-8 value",
+			metadata: map[string]string{"theme": "\xff"},
+			wantErr:  mq.ErrInvalidScalarValue,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateMetadata(test.metadata)
-			assert.Error(t, err)
-			assert.ErrorContains(t, err, "must not start with '$' or contain '.'")
+			err := store.CreateSession(context.Background(), &Session{
+				Metadata: test.metadata,
+			})
+			assert.ErrorIs(t, err, test.wantErr)
+
+			err = store.UpdateSession(context.Background(), &Session{
+				ID:       "ses_123",
+				Status:   StatusActive,
+				Metadata: test.metadata,
+			})
+			assert.ErrorIs(t, err, test.wantErr)
 		})
 	}
-
-	assert.NoError(t, validateMetadata(map[string]any{
-		"profile": map[string]any{
-			"name":  "test",
-			"items": []any{"one", map[string]any{"enabled": true}},
-		},
-	}))
-}
-
-func TestMongoStoreCreateRejectsUnsafeMetadataBeforeInsert(t *testing.T) {
-	store := &MongoStore{}
-	err := store.CreateSession(context.Background(), &Session{
-		Metadata: map[string]any{"nested": map[string]any{"$where": "value"}},
-	})
-	assert.ErrorContains(t, err, "metadata key")
 }
 
 func TestMiddleware_RejectsUnsafeExcludedPaths(t *testing.T) {
@@ -996,7 +988,7 @@ func TestSwitchWorkspace_Security_IDOR_And_Metadata(t *testing.T) {
 	victimSess, err := svc.CreateSessionAndSetCookie(wVictim, initReq, CreateSessionInput{
 		UserID:      "usr_victim",
 		WorkspaceID: "ws_victim_1",
-		Metadata:    map[string]any{"secret_org_token": "classified_123"},
+		Metadata:    map[string]string{"secret_org_token": "classified_123"},
 	})
 	require.NoError(t, err)
 
@@ -1032,7 +1024,7 @@ func TestSwitchWorkspace_Security_IDOR_And_Metadata(t *testing.T) {
 	victimCookie := wVictim.Result().Cookies()[0]
 	legitReq.AddCookie(victimCookie)
 
-	targetMeta := map[string]any{"workspace_role": "billing_admin"}
+	targetMeta := map[string]string{"workspace_role": "billing_admin"}
 	switchedSess, err := svc.SwitchWorkspace(wLegit, legitReq, SwitchWorkspaceInput{
 		WorkspaceID: "ws_victim_2",
 		RoleIDs:     []string{"role_billing"},
@@ -1042,7 +1034,7 @@ func TestSwitchWorkspace_Security_IDOR_And_Metadata(t *testing.T) {
 	assert.Equal(t, "usr_victim", switchedSess.UserID)
 	assert.Equal(t, "ws_victim_2", switchedSess.WorkspaceID)
 	// Metadata is isolated and not leaking previous tenant data
-	assert.Nil(t, switchedSess.Metadata["secret_org_token"])
+	assert.NotContains(t, switchedSess.Metadata, "secret_org_token")
 	assert.Equal(t, "billing_admin", switchedSess.Metadata["workspace_role"])
 }
 

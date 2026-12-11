@@ -82,7 +82,7 @@ type Session struct {
     Status         Status         `bson:"status"                    json:"status"`
     IPAddress      string         `bson:"ip_address,omitempty"      json:"ip_address,omitempty"`
     UserAgent      string         `bson:"user_agent,omitempty"      json:"user_agent,omitempty"`
-    Metadata       map[string]any `bson:"metadata,omitempty"        json:"metadata,omitempty"`
+    Metadata       map[string]string `bson:"metadata,omitempty"        json:"metadata,omitempty"`
     ExpiresAt      time.Time      `bson:"expires_at"                json:"expires_at"`
     RevokedAt      *time.Time     `bson:"revoked_at,omitempty"      json:"revoked_at,omitempty"`
     LastActivityAt time.Time      `bson:"last_activity_at"         json:"last_activity_at"`
@@ -96,7 +96,7 @@ type CreateSessionInput struct {
     RoleIDs     []string       // Optional: role IDs within active workspace as string slice
     IPAddress   string         // Optional: client IP address
     UserAgent   string         // Optional: client User-Agent
-    Metadata    map[string]any // Optional: application-specific session metadata
+    Metadata    map[string]string // Optional: application-specific session metadata
 }
 ```
 

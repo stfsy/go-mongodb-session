@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -99,7 +100,7 @@ func (s *Service) CreateSessionAndSetCookie(w http.ResponseWriter, r *http.Reque
 		Status:         StatusActive,
 		IPAddress:      strings.TrimSpace(input.IPAddress),
 		UserAgent:      strings.TrimSpace(input.UserAgent),
-		Metadata:       cloneMetadata(input.Metadata),
+		Metadata:       maps.Clone(input.Metadata),
 		ExpiresAt:      expiresAt,
 		LastActivityAt: now,
 		CreatedAt:      now,
@@ -309,7 +310,7 @@ func (s *Service) SwitchWorkspace(w http.ResponseWriter, r *http.Request, input 
 		Status:         StatusActive,
 		IPAddress:      strings.TrimSpace(ip),
 		UserAgent:      strings.TrimSpace(userAgent),
-		Metadata:       cloneMetadata(input.Metadata),
+		Metadata:       maps.Clone(input.Metadata),
 		ExpiresAt:      expiresAt,
 		LastActivityAt: now,
 		CreatedAt:      now,

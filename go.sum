@@ -14,6 +14,8 @@ github.com/stfsy/go-jwt-cookie v1.5.0 h1:tRneKEXDR9BtsuozyUsd5IEnr1siTdFntdYZkVY
 github.com/stfsy/go-jwt-cookie v1.5.0/go.mod h1:1cT8UL/4a5wIDyKC78VLuwbJlGVUx7Pgxubbl9/0I+A=
 github.com/stfsy/go-mongodb-queries v1.0.0 h1:eUis8JfIxeV60azf1k8kVIAnhiRf9N6Z22ZIOrvW0Xc=
 github.com/stfsy/go-mongodb-queries v1.0.0/go.mod h1:xPPs0qb6RUhgO+iiW6KmS67xDsRHEsQk08kUxVLu93k=
+github.com/stfsy/go-mongodb-queries v1.1.0 h1:CNak8NxUY561qPj9PwBETBNQ2F8eTQkNaf7jkn+Z4Xs=
+github.com/stfsy/go-mongodb-queries v1.1.0/go.mod h1:UlCvq4/xjUIbIerhEhQQHVzLW3mq8vBUo0AolZ1iDdw=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/xdg-go/scram v1.4.0 h1:3/wY9vMc786lAsuowR1CGxl0oVQDUWnCliDnWKhiZJs=
@@ -25,6 +27,8 @@ github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78/go.mod h1:aL8wCCfTfS
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 go.mongodb.org/mongo-driver/v2 v2.10.0 h1:BYJLuVSu3/xDvToG+VQyoTPS+jxq9tuQDf+1nAlFKSE=
 go.mongodb.org/mongo-driver/v2 v2.10.0/go.mod h1:PxPyIAlsI1jkYZvUNfTr++ggyBP+RSaxHYctt6TcZc4=
+go.mongodb.org/mongo-driver/v2 v2.10.1 h1:FScYVU+0h/zERnvYemJix3ZDgeU2QGmC8EuXLSWLdf8=
+go.mongodb.org/mongo-driver/v2 v2.10.1/go.mod h1:PxPyIAlsI1jkYZvUNfTr++ggyBP+RSaxHYctt6TcZc4=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
 go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
 golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
