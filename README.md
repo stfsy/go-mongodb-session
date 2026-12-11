@@ -3,7 +3,7 @@
 A decoupled, domain-agnostic Go package for server-side session management with zero-PII JWT cookies powered by [`github.com/stfsy/go-jwt-cookie`](https://github.com/stfsy/go-jwt-cookie).
 
 This directory is a standalone module candidate under
-`github.com/stfsy/go-mongodb-session`.
+`github.com/stfsy/go-mongodb-session/v2`.
 
 ---
 
@@ -121,7 +121,7 @@ import (
     "time"
 
     jwtcookie "github.com/stfsy/go-jwt-cookie"
-    "github.com/stfsy/go-mongodb-session"
+    "github.com/stfsy/go-mongodb-session/v2"
     "go.mongodb.org/mongo-driver/v2/mongo"
 )
 
