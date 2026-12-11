@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/stfsy/go-mongodb-session/compare/v1.1.0...v2.0.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* switch session metadata to map[string]string
+
+### Features
+
+* switch session metadata to map[string]string ([2f13912](https://github.com/stfsy/go-mongodb-session/commit/2f13912268f5a7b71c0b4e804ca4be6cd7788188))
+
 ## [1.1.0](https://github.com/stfsy/go-mongodb-session/compare/v1.0.0...v1.1.0) (2026-12-09)
 
 
