@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/stfsy/go-mongodb-session/compare/v2.0.0...v2.0.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* add /v2 suffix to Go module path ([fb3f979](https://github.com/stfsy/go-mongodb-session/commit/fb3f9794c1f94d897a6551005220def47cbc0ba0))
+
 ## [2.0.0](https://github.com/stfsy/go-mongodb-session/compare/v1.1.0...v2.0.0) (2026-12-11)
 
 
